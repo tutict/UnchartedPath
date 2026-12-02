@@ -37,7 +37,7 @@ export class VirtualGamepad {
           <strong>B</strong><span>冲刺</span>
         </button>
         <button class="action-button action-primary" type="button" data-action-primary aria-label="主技能 A，冲击或急救电击">
-          <strong>A</strong><span>冲击</span>
+          <strong>A</strong><span>净化</span>
         </button>
       </div>
     `;
@@ -55,6 +55,13 @@ export class VirtualGamepad {
   setDisplayMode(mode: VirtualGamepadMode): void {
     this.displayMode = mode;
     this.updateVisibility();
+  }
+
+  updateActionLabels(primaryLabel: string, secondaryLabel: string): void {
+    this.primaryButton.querySelector("span")!.textContent = primaryLabel;
+    this.secondaryButton.querySelector("span")!.textContent = secondaryLabel;
+    this.primaryButton.setAttribute("aria-label", `A，${primaryLabel}`);
+    this.secondaryButton.setAttribute("aria-label", `B，${secondaryLabel}`);
   }
 
   setActive(active: boolean): void {

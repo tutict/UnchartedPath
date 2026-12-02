@@ -11,6 +11,8 @@ const GAMEPLAY_KEYS = new Set([
   "ArrowLeft",
   "ArrowRight",
   "Space",
+  "KeyJ",
+  "KeyK",
 ]);
 
 const JOYSTICK_DEADZONE = 0.15;
@@ -106,11 +108,16 @@ export class InputManager {
   }
 
   isActionPrimaryPressed(): boolean {
-    return this.active && (this.mousePrimary || this.virtualPrimary);
+    return this.active && (this.keys.has("KeyJ") || this.mousePrimary || this.virtualPrimary);
   }
 
   isActionSecondaryPressed(): boolean {
-    return this.active && (this.keys.has("Space") || this.mouseSecondary || this.virtualSecondary);
+    return this.active && (
+      this.keys.has("Space") ||
+      this.keys.has("KeyK") ||
+      this.mouseSecondary ||
+      this.virtualSecondary
+    );
   }
 
   update(): void {
@@ -197,8 +204,13 @@ export class InputManager {
     }
 
     event.preventDefault();
-    if (event.code === "Space" && !this.keys.has("Space") && !event.repeat) {
+    if (event.repeat) {
+      return;
+    }
+    if (event.code === "Space" || event.code === "KeyK") {
       this.onSecondaryAction?.();
+    } else if (event.code === "KeyJ") {
+      this.onPrimaryAction?.();
     }
     this.keys.add(event.code);
     this.updateMoveAxis();

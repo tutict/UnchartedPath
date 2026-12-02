@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "test": "node --test --test-isolation=none tests/polish.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

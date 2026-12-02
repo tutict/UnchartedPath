@@ -54,6 +54,45 @@ export class SoundManager {
     this.tone(587.33, 0.4, "triangle", 0.05, 0.16);
   }
 
+  playFragment(index: number): void {
+    const notes = [659.25, 783.99, 880, 987.77, 1046.5];
+    const frequency = notes[index % notes.length] ?? 880;
+    this.tone(frequency, 0.13, "sine", 0.075);
+    this.tone(frequency * 1.5, 0.16, "sine", 0.04, 0.045);
+  }
+
+  playPulse(): void {
+    this.tone(220, 0.4, "sine", 0.09, 0, 660);
+    this.tone(440, 0.28, "triangle", 0.045, 0.03, 880);
+  }
+
+  playDash(): void {
+    this.tone(320, 0.16, "sawtooth", 0.035, 0, 90);
+    this.tone(640, 0.12, "sine", 0.04, 0.025, 180);
+  }
+
+  playDamage(): void {
+    this.tone(96, 0.25, "sawtooth", 0.08, 0, 42);
+    this.tone(180, 0.12, "square", 0.025, 0.02, 80);
+  }
+
+  playBreakthrough(): void {
+    const notes = [392, 493.88, 587.33, 783.99, 987.77];
+    for (const [index, frequency] of notes.entries()) {
+      this.tone(frequency, 0.55, "triangle", 0.055, index * 0.11);
+    }
+  }
+
+  playFinaleResonance(): void {
+    for (const frequency of [55, 82.41, 110, 164.81]) this.tone(frequency, 1.1, "sine", 0.06);
+  }
+
+  playMemoryLock(index: number): void {
+    const frequency = [880, 1108.73, 1318.51][index] ?? 880;
+    this.tone(frequency, 0.22, "triangle", 0.065);
+    this.tone(frequency * 2, 0.13, "sine", 0.03, 0.015);
+  }
+
   dispose(): void {
     if (this.context) {
       void this.context.close().catch(() => undefined);

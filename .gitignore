@@ -1,4 +1,7 @@
 node_modules/
 dist/
+.pnpm-store/
+.workbuddy/
+output/playwright/
 .DS_Store
 *.local
