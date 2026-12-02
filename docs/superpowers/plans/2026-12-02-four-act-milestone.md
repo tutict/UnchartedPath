@@ -1,6 +1,8 @@
-# UnchartedPath Final Polish Implementation Plan
+# UnchartedPath 四幕流程补齐与节奏校准阶段计划
 
 > Execute the supplied Final Polish brief inline, preserving the current uncommitted implementation. Track each deliverable here and verify before completion.
+
+**Stage status:** The current commit is an implementation milestone. Completed items below record this round's functionality and verification; final polish remains a later stage, as clarified by the user.
 
 **Goal:** Four distinct procedural HD-2D worlds, synchronized pixel forms and actions, a complete DMW finale, and a normal 210–250 second journey.
 
@@ -26,5 +28,5 @@ Full charge must not consume surplus pickups. Repair must remain possible after 
 ## Evidence ledger
 
 - Initial pnpm build could not run because installed modules were from a different pnpm layout. `CI=true pnpm install --frozen-lockfile` repaired the local installation without changing dependencies.
-- Final full offline keyboard runs: self-taught 220 seconds, shortcut 227 seconds, 60 pickups/4 unique rescues, no console errors. Ten regression checks pass. See `docs/final-polish-verification.md` and `output/playwright/`.
+- Milestone full offline keyboard runs: self-taught 220 seconds, shortcut 227 seconds, 60 pickups/4 unique rescues, no console errors. Ten regression checks pass. See `docs/four-act-milestone-verification.md` and `output/playwright/`.
 - Independent reviewer found four interaction/cleanup gaps; each was reproduced before fixing. Bounded follow-up review passed all four fixes. Mobile, restart, final-file offline and warmed resource-cycle checks pass.
