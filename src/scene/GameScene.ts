@@ -5,6 +5,7 @@ import {
   DirectionalLight,
   FogExp2,
   Group,
+  InstancedMesh,
   PerspectiveCamera,
   PointLight,
   Scene,
@@ -13,11 +14,25 @@ import {
   WebGLRenderer,
 } from "three";
 import { Player } from "../entities/Player";
+import type { AttackMode } from "../entities/Player";
+import type { MoveVector } from "../core/InputManager";
+import type { AllyRole } from "../utils/PixelArtGenerator";
+import { AttackVFX } from "../systems/AttackVFX";
 import type { EffectsQuality } from "../core/GameSettings";
 import { EnvironmentRenderer, type EnvironmentTheme } from "../visual/EnvironmentRenderer";
 import { FogSystem } from "../visual/FogSystem";
 import { ParticleSystem } from "../visual/ParticleSystem";
-import { VISUAL_COLORS, VISUAL_TUNING } from "../visual/VisualConfig";
+import {
+  FINALE_PARTICLES, FRAGMENT_GLOW_LIMIT, FRONTIER_GRASS_LIMIT, TREE_GRASS_LIMIT, VISUAL_COLORS, VISUAL_TUNING,
+} from "../visual/VisualConfig";
+
+const RESERVED_EFFECTS: Record<EnvironmentTheme, number> = {
+  ruins: FRAGMENT_GLOW_LIMIT,
+  wilderness: TREE_GRASS_LIMIT,
+  frontier: FRONTIER_GRASS_LIMIT,
+  battle: 0,
+  finale: FINALE_PARTICLES.feathers + FINALE_PARTICLES.embers + FINALE_PARTICLES.gathering,
+};
 
 export class GameScene {
   readonly camera: PerspectiveCamera;
@@ -36,6 +51,7 @@ export class GameScene {
   private readonly environment: EnvironmentRenderer;
   private readonly fog: FogSystem;
   private readonly particles: ParticleSystem;
+  private readonly attacks: AttackVFX;
   private readonly contextError: HTMLDivElement;
   private readonly cameraTarget = new Vector3();
   private readonly cameraOffset = new Vector3();
@@ -43,9 +59,13 @@ export class GameScene {
   private revealRadius: number = VISUAL_TUNING.baseRevealRadius;
   private targetRevealRadius: number = VISUAL_TUNING.baseRevealRadius;
   private shakeStrength = 0;
+  private shakePeak = 0;
+  private shakeRemaining = 0;
+  private shakeDuration = 0;
   private frameCount = 0;
   private portraitMultiplier = 1;
   private zoomMultiplier = 1;
+  private theme: EnvironmentTheme = "ruins";
   private renderRequested = true;
   private effectsQuality: EffectsQuality = "high";
 
@@ -73,6 +93,7 @@ export class GameScene {
 
     this.scene.add(this.world, this.player.root, this.player.afterimageLayer);
     this.world.add(this.themePropsGroup);
+    this.attacks = new AttackVFX(this.world);
     this.environment = new EnvironmentRenderer(this.themePropsGroup);
     this.fog = new FogSystem(this.scene);
     this.particles = new ParticleSystem(this.scene);
@@ -94,6 +115,19 @@ export class GameScene {
 
   getPlayerPosition(): Vector3 {
     return this.player.position;
+  }
+
+  playAttack(mode: AttackMode = "primary", direction: MoveVector = this.player.aimDirection, target?: Vector3): void {
+    this.player.startAttack(mode, direction);
+    this.attacks.play(this.player.currentForm, this.player.position, direction, mode, target);
+  }
+
+  playCompanionAttack(role: AllyRole, origin: Vector3, target: Vector3, focus = false): void {
+    this.attacks.companionShot(role, origin, target, focus);
+  }
+
+  legalSpawn(x: number, z: number, target: Vector3, margin = 0.6): Vector3 {
+    return this.environment.legalSpawn(x, z, this.player.movementBounds, target, margin);
   }
 
   setEffectsQuality(quality: EffectsQuality): void {
@@ -135,8 +169,17 @@ export class GameScene {
     this.renderRequested = true;
   }
 
-  shake(amount: number): void {
-    this.shakeStrength = Math.min(0.7, Math.max(this.shakeStrength, amount));
+  hitSparks(position: Vector3, color: number, count = 5): void {
+    this.particles.hitSparks(position, color, count);
+    this.renderRequested = true;
+  }
+
+  shake(amount: number, duration = 0.25): void {
+    if (!Number.isFinite(amount) || !Number.isFinite(duration) || amount <= 0 || duration <= 0) return;
+    this.shakePeak = Math.min(0.7, amount);
+    this.shakeRemaining = duration;
+    this.shakeDuration = duration;
+    this.shakeStrength = this.shakePeak;
   }
 
   zoomOutPulse(): void {
@@ -145,16 +188,19 @@ export class GameScene {
   }
 
   setChapterTheme(chapter: 1 | 2 | 3 | 4): void {
-    this.setTheme((["ruins", "dojo", "desert", "battle"] as const)[chapter - 1]!);
+    this.setTheme((["ruins", "wilderness", "frontier", "battle"] as const)[chapter - 1]!);
     this.player.setAppearanceByChapter(chapter);
   }
 
   setTheme(theme: EnvironmentTheme): void {
+    this.attacks.clear();
+    this.particles.setCapacity(VISUAL_TUNING.maxParticles - RESERVED_EFFECTS[theme]);
+    this.theme = theme;
     this.environment.setTheme(theme);
     const palette = {
       ruins: [0x394a61, 0xb9d5ff, 0x7766cc, 0x070b12, 0x475569, 0.45, 0.85],
-      dojo: [0x8b6045, 0xfde047, 0xfb923c, 0x160d08, 0xfb923c, 0.7, 1.4],
-      desert: [0xb69058, 0xfef3c7, 0xc68b4b, 0x12100a, 0xa8a29e, 0.65, 1.2],
+      wilderness: [0x9b5d48, 0xffd5a0, 0xf98859, 0x382026, 0xd89d80, 0.95, 1.65],
+      frontier: [0x665776, 0xe9aad0, 0xff794b, 0x1c1729, 0x9d8ebe, 0.85, 1.35],
       battle: [0x254751, 0x77d8cd, 0xe879b8, 0x060d14, 0x14b8a6, 0.55, 1.1],
       finale: [0x99c7ae, 0xffe6a3, 0x6ee7c7, 0x213c36, 0xc3f5d6, 1.2, 1.6],
     } as const;
@@ -171,7 +217,7 @@ export class GameScene {
     this.fog.reset();
     this.fog.setExplorationEnabled(theme === "ruins");
     if (theme === "finale") this.fog.clear();
-    this.player.setMovementBounds(theme === "desert" ? -39 : -19, 19);
+    this.player.setMovementBounds(-19, 19);
     this.canvas.dataset.theme = theme;
     this.renderRequested = true;
   }
@@ -183,6 +229,7 @@ export class GameScene {
     this.revealRadius += (this.targetRevealRadius - this.revealRadius) * (1 - Math.exp(-deltaTime * 3));
     this.fog.update(deltaTime, this.elapsed, this.player.position.x, this.player.position.z, this.revealRadius);
     this.particles.update(deltaTime);
+    this.attacks.update(deltaTime);
     if (this.player.isDashing) this.dashTrail();
 
     if (followCamera) this.updateCamera(deltaTime);
@@ -190,16 +237,25 @@ export class GameScene {
 
   updateCamera(deltaTime: number): void {
     this.zoomMultiplier += (1 - this.zoomMultiplier) * (1 - Math.exp(-deltaTime * 1.4));
-    const distanceMultiplier = this.portraitMultiplier * this.zoomMultiplier;
+    const wilderness = this.theme === "wilderness";
+    const distanceMultiplier = this.portraitMultiplier * this.zoomMultiplier * (wilderness ? 1.14 : 1);
     const scale = 1 + (this.player.root.scale.x - 1) * 0.32;
     this.cameraOffset.set(0, 14 * scale * distanceMultiplier, 15 * scale * distanceMultiplier);
-    this.cameraTarget.copy(this.player.position).add(this.cameraOffset);
+    const focus = wilderness ? 0.75 : 1;
+    const x = this.player.position.x * focus, z = this.player.position.z * focus;
+    this.cameraTarget.set(x, 0, z).add(this.cameraOffset);
     this.camera.position.lerp(this.cameraTarget, 1 - Math.exp(-deltaTime * 4.5));
-    this.camera.lookAt(this.player.position.x, 0.8 * scale, this.player.position.z);
+    this.camera.lookAt(x, (wilderness ? 1.25 : 0.8) * scale, z);
+    this.shakeRemaining = Math.max(0, this.shakeRemaining - deltaTime);
+    this.shakeStrength = this.shakeDuration > 0
+      ? this.shakePeak * (this.shakeRemaining / this.shakeDuration)
+      : 0;
     if (this.shakeStrength > 0.001) {
       this.camera.position.x += (Math.random() - 0.5) * this.shakeStrength;
       this.camera.position.y += (Math.random() - 0.5) * this.shakeStrength * 0.6;
-      this.shakeStrength *= Math.exp(-deltaTime * 12);
+    } else {
+      this.shakePeak = 0;
+      this.shakeDuration = 0;
     }
   }
 
@@ -211,6 +267,9 @@ export class GameScene {
     if (this.frameCount % 30 === 0) {
       this.canvas.dataset.drawCalls = String(this.renderer.info.render.calls);
       this.canvas.dataset.triangles = String(this.renderer.info.render.triangles);
+      const grass = this.world.getObjectByName(this.theme === "frontier" ? "frontier-grass-trail" : "wish-tree-grass");
+      const grassCount = grass instanceof InstancedMesh ? grass.count : 0;
+      this.canvas.dataset.effectsSample = `${this.theme},${this.renderer.info.render.points},${grassCount}`;
       this.canvas.dataset.geometries = String(this.renderer.info.memory.geometries);
       this.canvas.dataset.textures = String(this.renderer.info.memory.textures);
       this.canvas.dataset.themeProps = String(this.themePropsGroup.children.length);
@@ -218,6 +277,7 @@ export class GameScene {
   }
 
   reset(): void {
+    this.attacks.clear();
     this.renderRequested = true;
     this.elapsed = 0;
     this.player.reset();
@@ -226,12 +286,20 @@ export class GameScene {
     this.revealRadius = VISUAL_TUNING.baseRevealRadius;
     this.targetRevealRadius = VISUAL_TUNING.baseRevealRadius;
     this.shakeStrength = 0;
+    this.shakePeak = 0;
+    this.shakeRemaining = 0;
+    this.shakeDuration = 0;
+    this.shakePeak = 0;
+    this.shakeRemaining = 0;
+    this.shakeDuration = 0;
     this.zoomMultiplier = 1;
     this.camera.position.set(0, 14 * this.portraitMultiplier, 15 * this.portraitMultiplier);
     this.camera.lookAt(0, 0.8, 0);
   }
 
   dispose(): void {
+    this.attacks.dispose();
+    this.theme = "ruins";
     this.resizeObserver.disconnect();
     window.removeEventListener("resize", this.resize);
     this.canvas.removeEventListener("webglcontextlost", this.handleContextLost);

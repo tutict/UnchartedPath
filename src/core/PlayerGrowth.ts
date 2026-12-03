@@ -1,4 +1,4 @@
-export type Route = "none" | "shortcut" | "self-taught";
+import { CHAPTER1_FRAGMENT_TARGET } from "./ChapterConfig";
 
 export interface LegacyState {
   lightFragments: number;
@@ -13,12 +13,6 @@ export interface PlayerGrowthState {
   maxEnergy: number;
   hp: number;
   maxHp: number;
-  route: Route;
-  routeLocked: boolean;
-  lockTimer: number;
-  fistCharge: number;
-  fistChargeTarget: number;
-  nutrients: number;
   legacy: LegacyState;
 }
 
@@ -31,12 +25,6 @@ export const INITIAL_PLAYER_GROWTH: PlayerGrowthState = {
   maxEnergy: 100,
   hp: 100,
   maxHp: 100,
-  route: "none",
-  routeLocked: false,
-  lockTimer: 0,
-  fistCharge: 0,
-  fistChargeTarget: 4,
-  nutrients: 0,
   legacy: {
     lightFragments: 0,
     breakthrough: false,
@@ -69,12 +57,12 @@ export class PlayerGrowth {
     const lightFragments = this.data.legacy.lightFragments + 1;
     this.data = {
       ...this.data,
-      size: 1 + Math.min(lightFragments, 25) * 0.025,
+      size: 1 + Math.min(lightFragments, CHAPTER1_FRAGMENT_TARGET) * 0.025,
       energy: clamp(this.data.energy + 8, 0, this.data.maxEnergy),
       legacy: {
         ...this.data.legacy,
         lightFragments,
-        breakthrough: this.data.legacy.breakthrough || lightFragments >= 24,
+        breakthrough: this.data.legacy.breakthrough || lightFragments >= CHAPTER1_FRAGMENT_TARGET,
       },
     };
     this.emit();
@@ -95,6 +83,12 @@ export class PlayerGrowth {
     this.emit();
   }
 
+  heal(amount: number): void {
+    if (amount <= 0 || this.data.hp <= 0) return;
+    this.data = { ...this.data, hp: Math.min(this.data.maxHp, this.data.hp + amount) };
+    this.emit();
+  }
+
   damage(amount: number): boolean {
     if (amount <= 0 || this.data.hp <= 0) {
       return false;
@@ -102,19 +96,6 @@ export class PlayerGrowth {
     this.data = { ...this.data, hp: clamp(this.data.hp - amount, 0, this.data.maxHp) };
     this.emit();
     return true;
-  }
-
-  chooseRoute(route: Exclude<Route, "none">): void {
-    const shortcut = route === "shortcut";
-    this.data = {
-      ...this.data,
-      route,
-      size: shortcut ? Math.min(3, this.data.size * 1.5) : this.data.size,
-      routeLocked: false,
-      lockTimer: shortcut ? 15 : 0,
-      fistCharge: 0,
-    };
-    this.emit();
   }
 
   setChapter(chapter: number, minimumSize = 1): void {
@@ -127,44 +108,6 @@ export class PlayerGrowth {
     this.emit();
   }
 
-  growSize(amount: number, maximum = 3): number {
-    const size = this.data.routeLocked ? this.data.size : clamp(this.data.size + amount, 1, maximum);
-    this.data = { ...this.data, size };
-    this.emit();
-    return size;
-  }
-
-  tickRouteLock(deltaTime: number): void {
-    if (this.data.route !== "shortcut" || this.data.routeLocked) return;
-    const lockTimer = Math.max(0, this.data.lockTimer - deltaTime);
-    this.data = { ...this.data, lockTimer, routeLocked: lockTimer === 0 };
-    this.emit();
-  }
-
-  unlockRoute(): void {
-    this.data = { ...this.data, route: "self-taught", routeLocked: false, lockTimer: 0, fistCharge: 0 };
-    this.emit();
-  }
-
-  addFistCharge(amount = 1): boolean {
-    const fistCharge = Math.min(this.data.fistChargeTarget, this.data.fistCharge + amount);
-    this.data = { ...this.data, fistCharge };
-    this.emit();
-    return fistCharge >= this.data.fistChargeTarget;
-  }
-
-  consumeFistCharge(): void {
-    this.data = { ...this.data, fistCharge: 0 };
-    this.emit();
-  }
-
-  addNutrient(): number {
-    const nutrients = this.data.nutrients + 1;
-    this.data = { ...this.data, nutrients };
-    this.emit();
-    return nutrients;
-  }
-
   recordAllySaved(count: number): void {
     this.data = {
       ...this.data,
@@ -173,11 +116,6 @@ export class PlayerGrowth {
         alliesSaved: Math.max(this.data.legacy.alliesSaved, Math.min(4, Math.max(0, Math.floor(count)))),
       },
     };
-    this.emit();
-  }
-
-  resetChapterResources(): void {
-    this.data = { ...this.data, fistCharge: 0, nutrients: 0 };
     this.emit();
   }
 

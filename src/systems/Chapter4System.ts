@@ -17,27 +17,37 @@ import {
   OctahedronGeometry,
   PlaneGeometry,
   RingGeometry,
+  Sprite,
+  SpriteMaterial,
   TorusGeometry,
   Vector3,
 } from "three";
+import type { EquipmentSystem } from "../core/EquipmentSystem";
+import { EnemyField } from "./EnemyField";
+import type { Chapter1Callbacks } from "./Chapter1System";
 import type { InputManager } from "../core/InputManager";
 import type { PlayerGrowth } from "../core/PlayerGrowth";
 import type { SoundManager } from "../core/SoundManager";
 import type { Player } from "../entities/Player";
 import type { GameScene } from "../scene/GameScene";
+import { ALLY_ROLES, createAllyFrames, createBossFrames, createWeaponTexture } from "../utils/PixelArtGenerator";
+import { CompanionAI, COMPANION_MAX_HP, type CompanionContext, type CompanionAction, type DangerCircle } from "../entities/CompanionAI";
+import { COMPANION_COLORS } from "./AttackVFX";
+import { CHAPTER4_ENEMY_LIMIT } from "../core/ChapterConfig";
 import { VISUAL_COLORS } from "../visual/VisualConfig";
 
 export const CHAPTER4_ALLY_TARGET = 4;
 export const CHAPTER4_BOSS_MAX_HP = 150;
 export const CHAPTER4_BOSS_MAX_SHIELD = 100;
 
-const START_SIZE = 2.8;
+const START_SIZE = 1.7;
 const PLAYER_SPEED = 5.4;
 const HIDDEN_SPEED_MULTIPLIER = 1.35;
-const RESCUE_RADIUS = 2.5;
+const RESCUE_RADIUS = 9.5;
+const BUG_GUARD_RADIUS = 2.7;
 const CRIT_RADIUS = 5;
 const CRIT_COOLDOWN = 1.8;
-const SMOKE_DURATION = 4;
+const SMOKE_DURATION = 4.8;
 const SMOKE_COOLDOWN = 6;
 const SMOKE_RADIUS = 3.4;
 const SMOKE_COST = 20;
@@ -46,12 +56,10 @@ const CHARGE_DURATION = 3.5;
 const WAVE_INTERVAL = 7;
 const WAVE_WARNING = 1.05;
 const WAVE_RADIUS = 9.5;
-const ALLY_MAX_HP = 30;
-const ALLY_START_HP = 18;
-const ALLY_ATTACK_INTERVAL = 4;
+const ALLY_MAX_HP = COMPANION_MAX_HP;
+const ALLY_SPRITE_SIZE = 2.85;
+const ALLY_STANDING_Y = ALLY_SPRITE_SIZE * 15 / 32;
 const HIT_STOP_DURATION = 0.1;
-const COMPLETION_DURATION = 0;
-const RESCUE_DURATION = 3;
 const ARENA_LIMIT = 15.5;
 const UP = new Vector3(0, 1, 0);
 
@@ -64,17 +72,7 @@ const ALLY_POSITIONS: readonly (readonly [number, number])[] = [
 
 export type Chapter4BossState = "patrol" | "charge" | "stunned";
 
-export interface Chapter4Callbacks {
-  onProgress: (rescued: number, target: number) => void;
-  onEnergy: (energy: number, maxEnergy: number) => void;
-  onHealth: (hp: number, maxHp: number) => void;
-  onDashCooldown: (remaining: number, duration: number) => void;
-  onDamage: () => void;
-  onDash: () => void;
-  onPulse: () => void;
-  onMessage: (message: string) => void;
-  onComplete: () => void;
-  onDefeat: () => void;
+export interface Chapter4Callbacks extends Chapter1Callbacks {
   onBossHealth: (hp: number, max: number) => void;
   onBossShield: (shield: number, max: number) => void;
   onBossState: (state: Chapter4BossState) => void;
@@ -86,23 +84,25 @@ export interface Chapter4Callbacks {
 }
 
 interface Ally {
+  ai: CompanionAI;
+  help: Sprite;
   root: Group;
-  body: Group;
+  sprite: Sprite;
+  frames: ReturnType<typeof createAllyFrames>;
   home: Vector3;
   healthFill: Mesh<BoxGeometry, MeshBasicMaterial>;
   healthMaterial: MeshBasicMaterial;
-  glowMaterial: MeshBasicMaterial;
   mist: Line<BufferGeometry, LineBasicMaterial>;
   mistPositions: Float32Array;
-  hp: number;
-  rescued: boolean;
+  readonly hp: number;
+  readonly rescued: boolean;
   everRescued: boolean;
   rescueRing: Mesh<RingGeometry, MeshBasicMaterial>;
-  attackTimer: number;
   phase: number;
 }
 
 interface GroundWave {
+  danger: DangerCircle;
   root: Group;
   warning: Mesh<RingGeometry, MeshBasicMaterial>;
   ring: Mesh<RingGeometry, MeshBasicMaterial>;
@@ -137,8 +137,37 @@ export class Chapter4System {
   private readonly allyLayer = new Group();
   private readonly effectLayer = new Group();
   private readonly smokeLayer = new Group();
+  private readonly rescueGuide = new Group();
+  private readonly rescueGuideDashes: Mesh[] = [];
+  private readonly rescueGuideGeometry = new CylinderGeometry(0.065, 0.065, 1, 5);
+  private readonly rescueGuideMaterial = new MeshBasicMaterial({
+    color: 0x78f7df,
+    transparent: true,
+    opacity: 0.72,
+    blending: AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  private readonly injectionZone = new Group();
+  private readonly injectionFill = new Mesh(new RingGeometry(0.2, CRIT_RADIUS - 0.18, 64), new MeshBasicMaterial({
+    color: 0x43ffd7,
+    transparent: true,
+    opacity: 0.12,
+    side: DoubleSide,
+    blending: AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  }));
+  private readonly injectionBorder = new Mesh(new RingGeometry(CRIT_RADIUS - 0.2, CRIT_RADIUS, 64), new MeshBasicMaterial({
+    color: 0x6affdd,
+    transparent: true,
+    opacity: 0.88,
+    side: DoubleSide,
+    blending: AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  }));
   private readonly unitBox = new BoxGeometry(1, 1, 1);
-  private readonly coreGeometry = new IcosahedronGeometry(1.65, 1);
   private readonly facetGeometry = new OctahedronGeometry(1, 0);
   private readonly shieldGeometry = new IcosahedronGeometry(4.25, 1);
   private readonly shieldRingGeometry = new TorusGeometry(4.05, 0.055, 4, 48);
@@ -148,6 +177,10 @@ export class Chapter4System {
   private readonly instancedMeshes: InstancedMesh[] = [];
   private readonly bossRoot = new Group();
   private readonly bossCore = new Group();
+  private readonly bossFrames = createBossFrames();
+  private readonly bossSprite = new Sprite(new SpriteMaterial({
+    map: this.bossFrames.idle, transparent: true, alphaTest: 0.35, toneMapped: false,
+  }));
   private readonly bossShield = new Group();
   private readonly bossWarning = new Group();
   private readonly bossStunMarks = new Group();
@@ -165,18 +198,18 @@ export class Chapter4System {
     toneMapped: false,
   });
   private readonly allies: Ally[] = [];
+  private readonly helpTexture = createWeaponTexture("beacon");
   private readonly groundWaves: GroundWave[] = [];
+  private readonly dangerInputs: DangerCircle[] = [];
+  private readonly companionContext: CompanionContext;
+  private readonly companionTarget = new Vector3();
   private readonly effects: TimedEffect[] = [];
-  private readonly bossMaterials: Array<{ material: MeshBasicMaterial; color: number }> = [];
   private readonly materials = {
     groundTile: new MeshBasicMaterial({ color: 0xffffff }),
     groundDark: new MeshBasicMaterial({ color: 0x101827 }),
     stone: new MeshBasicMaterial({ color: 0x334156 }),
     stoneLight: new MeshBasicMaterial({ color: 0x48566c }),
-    bossDark: new MeshBasicMaterial({ color: 0x211425 }),
     bossRed: new MeshBasicMaterial({ color: 0x701b35 }),
-    bossPurple: new MeshBasicMaterial({ color: 0x4b235f }),
-    bossEye: new MeshBasicMaterial({ color: 0xff5a64, toneMapped: false }),
     shield: new MeshBasicMaterial({
       color: 0xa855f7,
       transparent: true,
@@ -217,9 +250,6 @@ export class Chapter4System {
       depthWrite: false,
       toneMapped: false,
     }),
-    allyBody: new MeshBasicMaterial({ color: 0x3c6170 }),
-    allyDark: new MeshBasicMaterial({ color: 0x172b38 }),
-    allySkin: new MeshBasicMaterial({ color: 0xd7a66f }),
     healthBack: new MeshBasicMaterial({ color: 0x090d16 }),
     healthFill: new MeshBasicMaterial({ color: 0x64e6a6, toneMapped: false }),
     shieldFill: new MeshBasicMaterial({ color: 0xc084fc, toneMapped: false }),
@@ -244,11 +274,17 @@ export class Chapter4System {
   private readonly temp2 = new Vector3();
   private readonly chargeDirection = new Vector3();
   private readonly transform = new Object3D();
-  private rescued = 0;
+  private get rescued(): number {
+    let count = 0;
+    for (const ally of this.allies) if (ally.rescued) count++;
+    return count;
+  }
   private phase: 1 | 2 = 1;
-  private interrupted = false;
-  private rescueTarget: Ally | null = null;
-  private rescueProgress = 0;
+  private readonly field: EnemyField;
+  private nextBugs = 0;
+  private attackRemaining = 0;
+  private phaseRecoilRemaining = 0;
+  private readonly phaseRecoilDirection = new Vector3();
   private bossHp = CHAPTER4_BOSS_MAX_HP;
   private bossShieldValue = CHAPTER4_BOSS_MAX_SHIELD;
   private bossState: Chapter4BossState = "patrol";
@@ -274,11 +310,31 @@ export class Chapter4System {
     private readonly sound: SoundManager,
     private readonly input: InputManager,
     private readonly callbacks: Chapter4Callbacks,
+    private readonly equipment: EquipmentSystem,
   ) {
     this.scene = scene;
     this.player = scene.player;
+    this.field = new EnemyField(scene, equipment);
+    this.companionContext = {
+      enemies: this.field.getCombatTargets(), player: { x: 0, z: 0 }, boss: { x: 0, z: 0, hp: CHAPTER4_BOSS_MAX_HP, shield: CHAPTER4_BOSS_MAX_SHIELD },
+      hazards: this.dangerInputs, allRescued: false,
+      bounds: { minX: -ARENA_LIMIT, maxX: ARENA_LIMIT, minZ: -ARENA_LIMIT, maxZ: ARENA_LIMIT },
+    };
     this.scene.world.add(this.root);
-    this.root.add(this.battlefieldLayer, this.bossLayer, this.allyLayer, this.effectLayer, this.smokeLayer);
+    this.rescueGuide.name = "ally-rescue-waypoint";
+    this.rescueGuide.visible = false;
+    for (let index = 0; index < 6; index++) {
+      const dash = new Mesh(this.rescueGuideGeometry, this.rescueGuideMaterial);
+      this.rescueGuide.add(dash);
+      this.rescueGuideDashes.push(dash);
+    }
+    this.injectionZone.name = "boss-injection-range";
+    this.injectionZone.visible = false;
+    this.injectionFill.rotation.x = -Math.PI / 2;
+    this.injectionBorder.rotation.x = -Math.PI / 2;
+    this.injectionZone.add(this.injectionFill, this.injectionBorder);
+    this.root.add(this.battlefieldLayer, this.bossLayer, this.allyLayer, this.effectLayer, this.smokeLayer, this.rescueGuide);
+    this.player.setTacticalActive(false);
     this.createBattlefield();
     this.createBoss();
     this.bossHealthFill = this.createHealthBar(this.bossRoot, 8.35, 4.2, this.materials.healthFill);
@@ -306,6 +362,15 @@ export class Chapter4System {
     if (this.disposed || this.defeated) return;
     const dt = Math.min(Math.max(deltaTime, 0), 0.05);
     this.statsTimer += dt;
+    this.attackRemaining = Math.max(0, this.attackRemaining - dt);
+    if (this.phaseRecoilRemaining > 0) {
+      this.phaseRecoilRemaining = Math.max(0, this.phaseRecoilRemaining - dt);
+      if (this.phaseRecoilRemaining === 0) {
+        this.player.position.addScaledVector(this.phaseRecoilDirection, 6);
+        this.player.position.x = Math.min(ARENA_LIMIT, Math.max(-ARENA_LIMIT, this.player.position.x));
+        this.player.position.z = Math.min(ARENA_LIMIT, Math.max(-ARENA_LIMIT, this.player.position.z));
+      }
+    }
     this.elapsed += dt;
     this.smokeRemaining = Math.max(0, this.smokeRemaining - dt);
     this.smokeCooldown = Math.max(0, this.smokeCooldown - dt);
@@ -316,55 +381,64 @@ export class Chapter4System {
     this.player.setTacticalActive(hidden || this.bossState === "stunned");
 
     if (this.completionTimer >= 0) {
+      this.updateAllies(dt);
       this.updateCompletion(dt);
       this.updateEffects(dt);
       this.updateSmokeVisual(dt);
-      this.publishHud();
       this.publishStatsIfReady();
       return;
     }
 
-    this.player.move(this.input.getMoveVector(), dt, PLAYER_SPEED * (hidden ? HIDDEN_SPEED_MULTIPLIER : 1));
+    if (this.phaseRecoilRemaining === 0) this.player.move(this.input.getMoveVector(), dt, PLAYER_SPEED * (hidden ? HIDDEN_SPEED_MULTIPLIER : 1));
     if (!hidden) this.growth.restoreEnergy(dt * 4);
     this.player.position.x = Math.min(ARENA_LIMIT, Math.max(-ARENA_LIMIT, this.player.position.x));
     this.player.position.z = Math.min(ARENA_LIMIT, Math.max(-ARENA_LIMIT, this.player.position.z));
+    this.updateBugs(dt, hidden);
     this.updateBoss(dt, hidden);
     this.updateAllies(dt);
+    this.updateRescueGuide();
     this.updateGroundWaves(dt);
     this.updateEffects(dt);
     this.updateSmokeVisual(dt);
     this.updateBossVisual(dt);
     this.scene.setRevealRadius(hidden ? 4.2 : 7.4);
-    this.publishHud();
     this.publishStatsIfReady();
   }
 
   primaryAction(): void {
-    if (this.disposed || this.defeated || this.completionTimer >= 0) return;
-    const ally = this.nearestDownedAlly(RESCUE_RADIUS);
+    if (this.disposed || this.defeated || this.completionTimer >= 0 || this.attackRemaining > 0) return;
+    this.attackRemaining = 0.64;
+    const ally = this.forwardRescueTarget();
+    const aim = this.player.aimDirection;
+    this.sound.playHit();
     if (ally) {
-      this.rescueTarget = ally;
-      this.rescueProgress = 0;
-      this.player.stop();
-      this.callbacks.onMessage("除颤器充能中 · 留在青绿圆环内完成电击救援。");
+      const direction = ally.root.position.clone().sub(this.player.position).setY(0).normalize();
+      this.field.punch({ x: direction.x, y: direction.z });
+      if (this.field.countNear(ally.root.position, BUG_GUARD_RADIUS) > 0) {
+        this.scene.playAttack("primary", { x: direction.x, y: direction.z }, ally.root.position);
+        this.callbacks.onMessage("Bug 怪正在围攻队友。先电击清理干扰，再按 A 救援。");
+        return;
+      }
+      this.rescueAlly(ally);
       return;
     }
-    if (this.canPoison()) {
+    const bossDirection = this.bossRoot.position.clone().sub(this.player.position).setY(0);
+    const distance = bossDirection.length();
+    const facingBoss = distance < 0.5 || bossDirection.x * aim.x + bossDirection.z * aim.y >= distance * 0.2;
+    if (facingBoss && this.canPoison()) {
       this.poisonBoss();
       return;
     }
-    if (this.bossDistance() < CRIT_RADIUS && this.critCooldown > 0) {
-      this.callbacks.onMessage("毒奶正在生效，稍等片刻再出手。");
-    } else {
-      this.callbacks.onMessage("A · 靠近倒地队友 2.5 米内电击救援；隐匿或眩晕时贴近 Boss 可过量毒奶。");
-    }
+    this.scene.playAttack("primary", aim);
+    this.field.punch(aim);
+    if (facingBoss && distance < CRIT_RADIUS && this.bossShieldValue > 0) this.damageBoss(12);
   }
 
   secondaryAction(): void {
     if (this.disposed || this.defeated || this.completionTimer >= 0) return;
     if (this.isHidden()) {
       if (this.canPoison()) this.poisonBoss();
-      else this.callbacks.onMessage("隐匿中贴近 Boss 再按 B，可注入过量毒奶。");
+      else this.callbacks.onMessage("隐匿中面向 Boss 按 A 注射；再次按 B 也可注入毒奶。");
       return;
     }
     if (this.smokeCooldown > 0) {
@@ -381,6 +455,12 @@ export class Chapter4System {
     this.smokeCooldown = SMOKE_COOLDOWN;
     this.smokeRoot.position.set(this.player.position.x, 0, this.player.position.z);
     this.smokeRoot.visible = true;
+    if (this.equipment.unlocked.has("roots")) {
+      this.equipment.startRootDash();
+      const movement = this.input.getMoveVector();
+      const aim = Math.hypot(movement.x, movement.y) > 0.05 ? movement : this.player.aimDirection;
+      this.player.powerDash(aim, 0.27, 17);
+    }
     this.sound.playDash();
     this.sound.playPulse();
     this.callbacks.onDash();
@@ -388,7 +468,6 @@ export class Chapter4System {
     this.callbacks.onSmoke(SMOKE_DURATION);
     this.spawnRing(this.player.position, VISUAL_COLORS.teal, 0.55, 4.2, 0.09);
     if (this.bossState === "charge") {
-      this.interrupted = this.bossShieldValue === 0;
       this.stunBoss();
       this.callbacks.onMessage("烟雾遮蔽了教条巨兽的感知，冲锋被打断！");
     } else {
@@ -401,11 +480,13 @@ export class Chapter4System {
   reset(): void {
     if (this.disposed) return;
     this.clearTransientResources();
-    this.rescued = 0;
     this.phase = 1;
-    this.interrupted = false;
-    this.rescueTarget = null;
-    this.rescueProgress = 0;
+    this.field.clear();
+    this.rescueGuide.visible = false;
+    this.injectionZone.visible = false;
+    this.nextBugs = 5;
+    this.attackRemaining = 0;
+    this.phaseRecoilRemaining = 0;
     this.bossHp = CHAPTER4_BOSS_MAX_HP;
     this.bossShieldValue = CHAPTER4_BOSS_MAX_SHIELD;
     this.bossState = "patrol";
@@ -426,12 +507,12 @@ export class Chapter4System {
     this.chargeDirection.set(0, 0, -1);
     this.growth.setChapter(4, START_SIZE);
     this.growth.setSize(START_SIZE);
-    this.growth.resetChapterResources();
     this.player.reset(START_SIZE);
     this.player.position.set(-5.5, 0, 12.5);
     this.player.setTargetScale(START_SIZE);
     this.player.setForm("medic");
     this.scene.setTheme("battle");
+    this.player.setMovementBounds(-ARENA_LIMIT, ARENA_LIMIT, ARENA_LIMIT);
     this.scene.setRevealRadius(7.4);
     this.bossRoot.position.set(0, 0, -2);
     this.bossRoot.rotation.set(0, 0, 0);
@@ -442,18 +523,15 @@ export class Chapter4System {
     this.bossStunMarks.visible = false;
     this.setBarRatio(this.bossHealthFill, 1, 4);
     this.setBarRatio(this.bossShieldFill, 1, 4);
-    for (const entry of this.bossMaterials) entry.material.color.setHex(entry.color);
+    this.bossSprite.material.map = this.bossFrames.idle;
+    this.bossSprite.material.rotation = 0;
     for (const [index, ally] of this.allies.entries()) {
-      ally.hp = ALLY_START_HP;
-      ally.rescued = false;
+      ally.ai.reset({ x: ally.home.x, z: ally.home.z });
       ally.everRescued = false;
       ally.rescueRing.visible = true;
-      ally.attackTimer = 1.2 + index * 0.45;
       ally.root.visible = true;
       ally.root.position.copy(ally.home);
-      ally.body.position.set(0, 0.55, 0);
-      ally.body.rotation.set(0, 0, -Math.PI / 2);
-      ally.glowMaterial.opacity = 0;
+      this.setAllyPose(ally, false);
       ally.mist.visible = true;
       this.setBarRatio(ally.healthFill, ally.hp / ALLY_MAX_HP, 1.45);
       this.scene.setRedFogZone(index, ally.home.x, ally.home.z, 3, 0.55);
@@ -468,30 +546,42 @@ export class Chapter4System {
     this.callbacks.onBossShield(this.bossShieldValue, CHAPTER4_BOSS_MAX_SHIELD);
     this.callbacks.onBossState(this.bossState);
     this.callbacks.onAllies(0, CHAPTER4_ALLY_TARGET);
-    this.callbacks.onMessage("第四幕 · 混沌教条：先救四角队友，再用烟雾隐匿靠近巨兽。");
+    this.callbacks.onMessage("第四幕 · 混沌教条：先清除 Bug 怪并远程救援，合击破盾后等巨兽蓄力。");
     this.publishHud();
     this.publishStats();
   }
 
   dispose(): void {
     if (this.disposed) return;
+    this.field.dispose();
     this.clearTransientResources();
     this.root.removeFromParent();
     this.root.clear();
     for (const mesh of this.instancedMeshes) mesh.dispose();
     this.unitBox.dispose();
-    this.coreGeometry.dispose();
+    this.bossFrames.idle.dispose();
+    this.bossFrames.flash.dispose();
+    this.bossSprite.material.dispose();
+    this.helpTexture.dispose();
     this.facetGeometry.dispose();
     this.shieldGeometry.dispose();
     this.shieldRingGeometry.dispose();
     this.groundRingGeometry.dispose();
     this.planeGeometry.dispose();
     this.beamGeometry.dispose();
+    this.rescueGuideGeometry.dispose();
+    this.rescueGuideMaterial.dispose();
+    this.injectionFill.geometry.dispose();
+    this.injectionFill.material.dispose();
+    this.injectionBorder.geometry.dispose();
+    this.injectionBorder.material.dispose();
     this.smokeRingMaterial.dispose();
     for (const material of Object.values(this.materials)) material.dispose();
     for (const ally of this.allies) {
       ally.healthMaterial.dispose();
-      ally.glowMaterial.dispose();
+      ally.sprite.material.dispose();
+      for (const texture of Object.values(ally.frames)) texture.dispose();
+      ally.help.material.dispose();
       ally.mist.geometry.dispose();
       ally.mist.material.dispose();
       ally.rescueRing.geometry.dispose();
@@ -535,30 +625,12 @@ export class Chapter4System {
   private createBoss(): void {
     this.bossRoot.position.set(0, 0, -2);
     this.bossLayer.add(this.bossRoot);
-    this.bossRoot.add(this.bossCore, this.bossShield, this.bossWarning, this.bossStunMarks);
-    this.bossMaterials.push(
-      { material: this.materials.bossDark, color: this.materials.bossDark.color.getHex() },
-      { material: this.materials.bossRed, color: this.materials.bossRed.color.getHex() },
-      { material: this.materials.bossPurple, color: this.materials.bossPurple.color.getHex() },
-      { material: this.materials.bossEye, color: this.materials.bossEye.color.getHex() },
-    );
-
-    this.addBox(this.bossCore, this.materials.bossDark, -1.25, 0.75, 0, 1.15, 1.5, 1.3);
-    this.addBox(this.bossCore, this.materials.bossDark, 1.25, 0.75, 0, 1.15, 1.5, 1.3);
-    this.addBox(this.bossCore, this.materials.bossRed, -2.25, 2.35, 0, 1.1, 2.5, 1.15);
-    this.addBox(this.bossCore, this.materials.bossRed, 2.25, 2.35, 0, 1.1, 2.5, 1.15);
-    this.addBox(this.bossCore, this.materials.bossDark, 0, 2.25, 0, 3.6, 3.3, 2.4);
-    const core = new Mesh(this.coreGeometry, this.materials.bossRed);
-    core.position.y = 3.45;
-    this.bossCore.add(core);
-    const facet = new Mesh(this.facetGeometry, this.materials.bossPurple);
-    facet.position.set(0.35, 3.7, 0.65);
-    facet.scale.set(1.15, 1.35, 1.15);
-    this.bossCore.add(facet);
-    this.addBox(this.bossCore, this.materials.bossEye, -0.62, 4.25, 1.35, 0.48, 0.24, 0.16);
-    this.addBox(this.bossCore, this.materials.bossEye, 0.62, 4.25, 1.35, 0.48, 0.24, 0.16);
-    this.addBox(this.bossCore, this.materials.bossDark, -0.9, 5.35, 0, 0.5, 1.6, 0.5);
-    this.addBox(this.bossCore, this.materials.bossDark, 0.9, 5.35, 0, 0.5, 1.6, 0.5);
+    this.injectionZone.position.y = 0.055;
+    this.bossRoot.add(this.injectionZone, this.bossCore, this.bossShield, this.bossWarning, this.bossStunMarks);
+    this.bossSprite.name = "chaos-beast-billboard";
+    this.bossSprite.scale.set(7.5, 7.5, 1);
+    this.bossSprite.position.y = 3.48;
+    this.bossCore.add(this.bossSprite);
 
     const shield = new Mesh(this.shieldGeometry, this.materials.shield);
     shield.position.y = 3.35;
@@ -584,29 +656,20 @@ export class Chapter4System {
   private createAllies(): void {
     for (const [index, position] of ALLY_POSITIONS.entries()) {
       const root = new Group();
-      const body = new Group();
-      root.add(body);
+      const frames = createAllyFrames(ALLY_ROLES[index]!);
+      const ai = new CompanionAI(ALLY_ROLES[index]!, index, { x: position[0], z: position[1] });
+      const help = new Sprite(new SpriteMaterial({ map: this.helpTexture, transparent: true, depthWrite: false, toneMapped: false }));
+      help.name = `${ALLY_ROLES[index]}-help-pulse`;
+      help.position.set(0, 3.35, 0);
+      help.scale.setScalar(0.85);
+      const sprite = new Sprite(new SpriteMaterial({
+        map: frames.fallen, transparent: true, opacity: 0.58, depthWrite: false,
+        alphaTest: 0.08, toneMapped: false,
+      }));
+      sprite.name = ALLY_ROLES[index]!;
+      sprite.scale.set(ALLY_SPRITE_SIZE, ALLY_SPRITE_SIZE, 1);
+      root.add(sprite, help);
       this.allyLayer.add(root);
-      this.addBox(body, this.materials.allyDark, -0.25, 0.4, 0, 0.3, 0.8, 0.34);
-      this.addBox(body, this.materials.allyDark, 0.25, 0.4, 0, 0.3, 0.8, 0.34);
-      this.addBox(body, this.materials.allyBody, 0, 1.1, 0, 0.9, 0.9, 0.48);
-      this.addBox(body, this.materials.allySkin, 0, 1.85, 0, 0.62, 0.62, 0.55);
-      this.addBox(body, this.materials.allyDark, -0.58, 1.05, 0, 0.24, 0.8, 0.3);
-      this.addBox(body, this.materials.allyDark, 0.58, 1.05, 0, 0.24, 0.8, 0.3);
-      const glowMaterial = new MeshBasicMaterial({
-        color: VISUAL_COLORS.goldCore,
-        transparent: true,
-        opacity: 0,
-        blending: AdditiveBlending,
-        depthWrite: false,
-        toneMapped: false,
-      });
-      for (let glowIndex = 0; glowIndex < 4; glowIndex += 1) {
-        const glow = new Mesh(this.unitBox, glowMaterial);
-        glow.position.set((glowIndex % 2 === 0 ? -1 : 1) * 0.62, 0.7 + glowIndex * 0.38, 0.38);
-        glow.scale.set(0.12, 0.12, 0.12);
-        body.add(glow);
-      }
       const healthMaterial = this.materials.healthFill.clone();
       const healthFill = this.createHealthBar(root, 2.75, 1.45, healthMaterial);
       const home = new Vector3(position[0], 0, position[1]);
@@ -631,19 +694,20 @@ export class Chapter4System {
       mist.frustumCulled = false;
       this.allyLayer.add(mist);
       this.allies.push({
+        ai,
+        help,
         root,
-        body,
+        sprite,
+        frames,
         home,
         healthFill,
         healthMaterial,
-        glowMaterial,
         mist,
         mistPositions,
-        hp: ALLY_START_HP,
-        rescued: false,
+        get hp() { return ai.hp; },
+        get rescued() { return ai.state !== "DOWNED"; },
         everRescued: false,
         rescueRing,
-        attackTimer: 1.2 + index * 0.45,
         phase: index * 1.7,
       });
     }
@@ -690,7 +754,7 @@ export class Chapter4System {
       this.temp.y = 0;
       const distance = this.temp.length();
       if (!hidden && distance > 4.2) {
-        this.bossRoot.position.addScaledVector(this.temp.normalize(), dt * 1.05);
+        this.bossRoot.position.addScaledVector(this.temp.normalize(), dt * 0.8);
       } else if (hidden) {
         this.bossRoot.position.x += Math.sin(this.elapsed * 0.7) * dt * 0.25;
       }
@@ -711,7 +775,8 @@ export class Chapter4System {
 
   private updateBossVisual(dt: number): void {
     this.bossCore.position.y = Math.sin(this.elapsed * 2.1) * 0.12;
-    this.bossCore.rotation.y += dt * (this.bossState === "stunned" ? 0.18 : 0.42);
+    const recoil = Math.min(1, this.bossFlashRemaining / 0.08);
+    this.bossSprite.material.rotation = Math.sin(this.elapsed * 2.1) * 0.026 - 0.1 * recoil;
     this.bossShield.rotation.y += dt * 0.24;
     const shieldPulse = 1 + Math.sin(this.elapsed * 2.8) * 0.025;
     this.bossShield.scale.setScalar(shieldPulse);
@@ -730,49 +795,171 @@ export class Chapter4System {
     }
     this.bossHealthFill.parent?.quaternion.copy(this.scene.camera.quaternion);
     this.bossShieldFill.parent?.quaternion.copy(this.scene.camera.quaternion);
-    for (const entry of this.bossMaterials) {
-      entry.material.color.setHex(this.bossFlashRemaining > 0 ? 0xffffff : entry.color);
-    }
+    this.bossSprite.material.map = recoil > 0 ? this.bossFrames.flash : this.bossFrames.idle;
+    this.injectionZone.visible = this.bossShieldValue <= 0 && this.bossHp > 0;
+    const pulse = this.isPoisonWindowOpen() ? (Math.sin(this.elapsed * 7) + 1) / 2 : 0;
+    this.injectionFill.material.opacity = 0.055 + pulse * 0.13;
+    this.injectionBorder.material.opacity = 0.38 + pulse * 0.61;
+    this.injectionBorder.material.color.setHex(this.canPoison() ? 0x9effda : 0x43f2cd);
     this.materials.shieldRing.opacity = this.bossShieldValue > 0 ? 0.55 + Math.sin(this.elapsed * 5) * 0.18 : 0;
   }
 
-  private updateAllies(dt: number): void {
-    if (this.rescueTarget) {
-      if (this.groundDistanceSquared(this.rescueTarget.root.position, this.player.position) > RESCUE_RADIUS * RESCUE_RADIUS) {
-        this.rescueTarget = null;
-        this.rescueProgress = 0;
-      } else {
-        this.rescueProgress += dt;
-        if (this.rescueProgress >= RESCUE_DURATION) {
-          this.rescueAlly(this.rescueTarget);
-          this.rescueTarget = null;
-          this.rescueProgress = 0;
-        }
+  private updateBugs(dt: number, hidden: boolean): void {
+    if (this.elapsed >= this.nextBugs && this.field.livingCount < CHAPTER4_ENEMY_LIMIT) {
+      const count = Math.min(2, CHAPTER4_ENEMY_LIMIT - this.field.livingCount);
+      for (let index = 0; index < count; index++) {
+        const angle = this.elapsed + index * Math.PI * 2 / count;
+        const { x, z } = this.bossRoot.position;
+        this.field.spawn("bug", x + Math.cos(angle) * 3, z + Math.sin(angle) * 3, index);
       }
+      this.nextBugs = this.elapsed + (this.phase === 1 ? 7 : 6);
     }
+    this.field.update(dt, position => {
+      let target = hidden ? this.bossRoot.position : this.player.position;
+      let distance = hidden ? Infinity : target.distanceToSquared(position) * 1.6;
+      for (const ally of this.allies) {
+        const squared = ally.root.position.distanceToSquared(position);
+        if (squared >= distance) continue;
+        target = ally.root.position;
+        distance = squared;
+      }
+      return target;
+    }, 0.92, (position, dt) => {
+      if (position.distanceToSquared(this.player.position) < 1.7) this.damagePlayer(4);
+      for (const ally of this.allies) {
+        if (ally.rescued && this.groundDistanceSquared(ally.root.position, position) < 1.8) this.damageAlly(ally, dt * 6);
+      }
+    }, position => {
+      this.growth.restoreEnergy(1.8);
+      this.callbacks.onRecoveryDrop?.(position);
+    });
+  }
+
+  private updateAllies(dt: number): void {
     const missing = CHAPTER4_ALLY_TARGET - this.rescued;
     this.scene.setRedFogZone(4, this.bossRoot.position.x, this.bossRoot.position.z, 6, missing * 0.1);
+    const context = this.companionContext;
+    context.player.x = this.player.position.x;
+    context.player.z = this.player.position.z;
+    context.boss.x = this.bossRoot.position.x;
+    context.boss.z = this.bossRoot.position.z;
+    context.boss.hp = this.bossHp;
+    context.boss.shield = this.bossShieldValue;
+    context.allRescued = missing === 0;
+    this.dangerInputs.length = 0;
+    for (const wave of this.groundWaves) if (!wave.detonated) {
+      wave.danger.seconds = WAVE_WARNING - wave.age;
+      this.dangerInputs.push(wave.danger);
+    }
     for (const [index, ally] of this.allies.entries()) {
       ally.healthFill.parent?.quaternion.copy(this.scene.camera.quaternion);
       if (!ally.rescued) {
         const near = this.groundDistanceSquared(ally.root.position, this.player.position) <= RESCUE_RADIUS * RESCUE_RADIUS;
         ally.rescueRing.material.opacity = near ? 0.75 + Math.sin(this.elapsed * 7) * 0.2 : 0.4;
-        ally.rescueRing.material.color.setHex(this.rescueTarget === ally ? 0xfff1b8 : 0x45f4d1);
-        ally.hp = Math.max(1, ally.hp - dt * 0.55);
+        ally.rescueRing.material.color.setHex(this.field.countNear(ally.root.position, BUG_GUARD_RADIUS) > 0 ? 0xff846f : 0x45f4d1);
+        ally.ai.hp = Math.max(1, ally.hp - dt * 0.55);
+        ally.help.visible = true;
+        ally.help.material.opacity = 0.6 + Math.sin(this.elapsed * 7 + ally.phase) * 0.3;
+        ally.help.scale.setScalar(0.75 + Math.sin(this.elapsed * 7 + ally.phase) * 0.08);
         this.setBarRatio(ally.healthFill, ally.hp / ALLY_MAX_HP, 1.45);
         this.updateMist(ally, index);
         continue;
       }
       ally.mist.visible = false;
+      ally.help.visible = false;
       this.scene.setRedFogZone(index, ally.home.x, ally.home.z, 3, 0);
-      ally.body.position.y = Math.abs(Math.sin(this.elapsed * 3 + ally.phase)) * 0.08;
-      ally.attackTimer -= dt;
-      if (ally.attackTimer <= 0 && this.bossHp > 0 && this.completionTimer < 0) {
-        ally.attackTimer = ALLY_ATTACK_INTERVAL;
-        this.spawnBeam(ally.root.position, this.bossRoot.position);
-        // Before the four-person volley, beams are suppressive visuals only; the shield must break on rescue #4.
-        // Covering fire is visual; only two completed smoke/poison cycles can finish the core.
-      }
+      const action = ally.ai.update(dt, context);
+      ally.root.position.set(ally.ai.x, 0, ally.ai.z);
+      const gait = Math.sin(this.elapsed * 14 + ally.phase);
+      const frame = ally.ai.moving && !ally.ai.attacking && gait > 0 ? ally.frames.walk : ally.frames.battle;
+      frame.repeat.x = ally.ai.facing;
+      frame.offset.x = ally.ai.facing < 0 ? 1 : 0;
+      ally.sprite.material.map = frame;
+      ally.sprite.position.y = ALLY_STANDING_Y + (ally.ai.moving ? Math.abs(gait) * 0.12 : Math.abs(Math.sin(this.elapsed * 3 + ally.phase)) * 0.035);
+      ally.sprite.material.rotation = ally.ai.moving ? gait * 0.05 : ally.ai.attacking ? ally.ai.facing * -0.08 : 0;
+      ally.sprite.position.x = ally.ai.attacking && ally.ai.role === "swordsman" ? ally.ai.facing * 0.2 : 0;
+      this.setBarRatio(ally.healthFill, ally.hp / ALLY_MAX_HP, 1.45);
+      if (action) this.applyCompanionAttack(ally, action);
+    }
+  }
+
+  private applyCompanionAttack(ally: Ally, action: CompanionAction): void {
+    if (action.kind === "boss") {
+      this.scene.playCompanionAttack(ally.ai.role, ally.root.position, this.bossRoot.position, true);
+      if (action.heal && action.speedBoost) this.supportAllies(ally, action.heal, action.speedBoost);
+      if (this.bossShieldValue > 0) this.damageBoss(action.damage);
+      return;
+    }
+    if (action.kind === "support") {
+      this.supportAllies(ally, action.heal, action.speedBoost);
+    }
+    const target = this.field.getCombatTargets().find(enemy => enemy.id === action.targetId);
+    if (!target) return;
+    const position = this.companionTarget.set(target.x, 0, target.z);
+    if (this.field.hitTarget(target.id, action.damage, ally.root.position, COMPANION_COLORS[ally.ai.role])) {
+      this.scene.playCompanionAttack(ally.ai.role, ally.root.position, position);
+    }
+  }
+
+  private supportAllies(ally: Ally, heal: number, speedBoost: number): void {
+    for (const mate of this.allies) {
+      if (!mate.rescued || mate.root.position.distanceToSquared(ally.root.position) > 6.5 ** 2) continue;
+      mate.ai.heal(heal);
+      mate.ai.boost(2.2, speedBoost);
+    }
+    if (this.player.position.distanceToSquared(ally.root.position) < 6.5 ** 2) this.growth.heal(2);
+  }
+
+  private damageAlly(ally: Ally, damage: number): void {
+    if (!ally.rescued) return;
+    ally.ai.damage(damage);
+    this.setBarRatio(ally.healthFill, ally.hp / ALLY_MAX_HP, 1.45);
+    if (ally.ai.state !== "DOWNED") return;
+    this.setAllyPose(ally, false);
+    ally.mist.visible = ally.help.visible = ally.rescueRing.visible = true;
+    this.callbacks.onAllies(this.rescued, CHAPTER4_ALLY_TARGET);
+    this.callbacks.onProgress(this.rescued, CHAPTER4_ALLY_TARGET);
+  }
+
+  private forwardRescueTarget(): Ally | undefined {
+    const aim = this.player.aimDirection;
+    let nearest: Ally | undefined, distance = RESCUE_RADIUS;
+    for (const ally of this.allies) {
+      if (ally.rescued && ally.hp >= ALLY_MAX_HP * 0.65) continue;
+      const x = ally.root.position.x - this.player.position.x, z = ally.root.position.z - this.player.position.z;
+      const range = Math.hypot(x, z);
+      if (range > distance || (range > 0.5 && x * aim.x + z * aim.y < range * 0.2)) continue;
+      nearest = ally;
+      distance = range;
+    }
+    return nearest;
+  }
+
+  private updateRescueGuide(): void {
+    const ally = this.nearestDownedAlly(Number.POSITIVE_INFINITY);
+    if (!ally) {
+      this.rescueGuide.visible = false;
+      return;
+    }
+    const { x, z } = this.player.position;
+    const dx = ally.root.position.x - x;
+    const dz = ally.root.position.z - z;
+    const distance = Math.hypot(dx, dz);
+    if (distance < 0.5) {
+      this.rescueGuide.visible = false;
+      return;
+    }
+
+    this.rescueGuide.visible = true;
+    this.temp.set(dx, 0, dz).normalize();
+    const startDistance = Math.min(4.5, distance * 0.34);
+    const endDistance = distance - Math.min(0.85, distance * 0.15);
+    const spacing = (endDistance - startDistance) / this.rescueGuideDashes.length;
+    for (const [index, dash] of this.rescueGuideDashes.entries()) {
+      const step = startDistance + (index + 0.5) * spacing;
+      dash.position.set(x + this.temp.x * step, 0.14, z + this.temp.z * step);
+      dash.quaternion.setFromUnitVectors(UP, this.temp);
+      dash.scale.y = spacing * 0.47;
     }
   }
 
@@ -877,7 +1064,8 @@ export class Chapter4System {
     ring.visible = false;
     root.add(warning, ring);
     this.effectLayer.add(root);
-    this.groundWaves.push({ root, warning, ring, warningMaterial, ringMaterial, age: 0, radius: WAVE_RADIUS, detonated: false });
+    this.groundWaves.push({ root, warning, ring, warningMaterial, ringMaterial, age: 0, radius: WAVE_RADIUS, detonated: false,
+      danger: { x: root.position.x, z: root.position.z, radius: WAVE_RADIUS, seconds: WAVE_WARNING } });
     this.callbacks.onMessage("地面红预警：范围冲击波即将爆发！");
   }
 
@@ -900,6 +1088,9 @@ export class Chapter4System {
           const dx = this.player.position.x - wave.root.position.x;
           const dz = this.player.position.z - wave.root.position.z;
           if (!this.isHidden() && Math.hypot(dx, dz) <= wave.radius) this.damagePlayer(10);
+          for (const ally of this.allies) {
+            if (this.groundDistanceSquared(ally.root.position, wave.root.position) <= wave.radius ** 2) this.damageAlly(ally, 10);
+          }
         }
         const progress = Math.min(1, (wave.age - WAVE_WARNING) / 0.65);
         wave.ring.scale.setScalar(0.2 + progress * wave.radius);
@@ -916,16 +1107,31 @@ export class Chapter4System {
     }
   }
 
+  private setAllyPose(ally: Ally, rescued: boolean): void {
+    ally.sprite.material.map = rescued ? ally.frames.battle : ally.frames.fallen;
+    ally.sprite.material.opacity = rescued ? 1 : 0.58;
+    ally.sprite.material.depthWrite = rescued;
+    ally.sprite.position.y = rescued ? ALLY_STANDING_Y : ALLY_SPRITE_SIZE * 13 / 32;
+    ally.sprite.position.x = 0;
+    ally.sprite.material.rotation = 0;
+    ally.help.visible = !rescued;
+  }
+
   private rescueAlly(ally: Ally): void {
-    if (ally.rescued) return;
-    ally.rescued = true;
+    const direction = ally.root.position.clone().sub(this.player.position).setY(0).normalize();
+    this.scene.playAttack("rescue", { x: direction.x, y: direction.z }, ally.root.position);
+    if (ally.rescued) {
+      ally.ai.heal(ALLY_MAX_HP);
+      this.spawnChain(this.player.position, ally.root.position);
+      this.setBarRatio(ally.healthFill, 1, 1.45);
+      return;
+    }
+    ally.ai.x = ally.root.position.x;
+    ally.ai.z = ally.root.position.z;
+    ally.ai.revive();
     ally.everRescued = true;
     ally.rescueRing.visible = false;
-    ally.hp = ALLY_MAX_HP;
-    this.rescued += 1;
-    ally.body.position.set(0, 0, 0);
-    ally.body.rotation.set(0, 0, 0);
-    ally.glowMaterial.opacity = 0.85;
+    this.setAllyPose(ally, true);
     this.setBarRatio(ally.healthFill, 1, 1.45);
     this.spawnChain(this.player.position, ally.root.position);
     this.spawnRing(ally.root.position, VISUAL_COLORS.teal, 0.6, 3.2, 0.08);
@@ -941,38 +1147,40 @@ export class Chapter4System {
     const uniqueRescued = this.allies.filter(item => item.everRescued).length;
     this.growth.recordAllySaved(uniqueRescued);
     this.callbacks.onAllyRescued(uniqueRescued);
-    this.callbacks.onMessage(`队友 ${this.rescued}/4 已复苏，金色光束将自动攻击巨兽。`);
-    if (this.rescued === CHAPTER4_ALLY_TARGET) this.breakShield();
+    this.callbacks.onMessage(`队友 ${this.rescued}/4 已复苏：自主清怪、躲避红圈，清场后协同破盾。`);
     this.publishStats();
   }
 
   private breakShield(): void {
     if (this.bossShieldValue <= 0) return;
+    for (const ally of this.allies) if (ally.rescued) this.spawnBeam(ally.root.position, this.bossRoot.position);
     this.bossShieldValue = 0;
     this.bossShield.visible = false;
     this.setBarRatio(this.bossShieldFill, 0, 4);
     this.callbacks.onBossShield(0, CHAPTER4_BOSS_MAX_SHIELD);
+    this.bossFlashRemaining = 0.08;
+    this.updateBossVisual(0);
     this.scene.redBurst(this.bossRoot.position);
+    this.scene.burstAt(this.bossRoot.position, VISUAL_COLORS.gold, 5, 5, 0.3);
     this.scene.burstAt(this.bossRoot.position, VISUAL_COLORS.gold, 70, 8, 1.2);
     this.spawnRing(this.bossRoot.position, VISUAL_COLORS.gold, 0.8, 9, 0.14);
     this.scene.shake(0.36);
     this.sound.playBreakthrough();
-    this.bossState = "patrol";
-    this.chargeTimer = 1.1;
-    this.interrupted = false;
-    this.callbacks.onBossState(this.bossState);
-    this.callbacks.onMessage("合击破盾！待巨兽蓄力时按 B 烟雾打断，再贴身注入过量毒奶。");
+    this.stunBoss();
+    this.callbacks.onMessage("协同光束击碎护盾！面向眩晕巨兽按 A 注入过量毒奶。");
   }
 
   private damageBoss(amount: number): number {
     if (this.bossHp <= 0 || this.completionTimer >= 0) return 0;
     let dealt = 0;
     if (this.bossShieldValue > 0) {
-      const minimumShield = this.rescued < CHAPTER4_ALLY_TARGET ? 1 : 0;
-      dealt = Math.min(this.bossShieldValue - minimumShield, amount);
-      this.bossShieldValue = Math.max(minimumShield, this.bossShieldValue - dealt);
-      this.setBarRatio(this.bossShieldFill, this.bossShieldValue / CHAPTER4_BOSS_MAX_SHIELD, 4);
-      this.callbacks.onBossShield(this.bossShieldValue, CHAPTER4_BOSS_MAX_SHIELD);
+      dealt = Math.min(this.bossShieldValue, amount);
+      if (dealt === this.bossShieldValue) this.breakShield();
+      else {
+        this.bossShieldValue -= dealt;
+        this.setBarRatio(this.bossShieldFill, this.bossShieldValue / CHAPTER4_BOSS_MAX_SHIELD, 4);
+        this.callbacks.onBossShield(this.bossShieldValue, CHAPTER4_BOSS_MAX_SHIELD);
+      }
     } else {
       dealt = Math.min(this.bossHp, amount);
       this.bossHp = Math.max(0, this.bossHp - dealt);
@@ -984,48 +1192,41 @@ export class Chapter4System {
     return dealt;
   }
 
-  private canPoison(): boolean {
+  private isPoisonWindowOpen(): boolean {
     return this.bossHp > 0
       && this.completionTimer < 0
       && this.critCooldown <= 0
       && this.bossShieldValue <= 0
-      && this.interrupted
-      && this.bossDistance() < CRIT_RADIUS
-      && this.isHidden();
+      && (this.isHidden() || this.bossState === "stunned");
+  }
+
+  private canPoison(): boolean {
+    return this.isPoisonWindowOpen() && this.bossDistance() < CRIT_RADIUS;
   }
 
   private beginSecondPhase(): void {
     this.phase = 2;
     this.bossShieldValue = CHAPTER4_BOSS_MAX_SHIELD;
     this.bossShield.visible = true;
-    this.interrupted = false;
     this.smokeRemaining = 0;
     this.smokeCooldown = 0;
-    this.rescueTarget = null;
-    this.rescueProgress = 0;
     this.bossState = "patrol";
     this.chargeTimer = 8;
     this.waveTimer = 3;
-    this.player.stop();
-    this.temp.copy(this.player.position).sub(this.bossRoot.position).setY(0).normalize();
-    this.player.position.addScaledVector(this.temp, 6);
-    this.player.position.x = Math.min(ARENA_LIMIT, Math.max(-ARENA_LIMIT, this.player.position.x));
-    this.player.position.z = Math.min(ARENA_LIMIT, Math.max(-ARENA_LIMIT, this.player.position.z));
+    this.player.haltMovement();
+    this.phaseRecoilDirection.copy(this.player.position).sub(this.bossRoot.position).setY(0).normalize();
+    this.phaseRecoilRemaining = 0.25;
     for (const ally of this.allies.slice(0, 2)) {
-      ally.rescued = false;
-      ally.hp = ALLY_START_HP;
-      ally.body.rotation.z = -Math.PI / 2;
-      ally.body.position.y = 0.55;
-      ally.glowMaterial.opacity = 0;
+      ally.ai.down();
+      this.setAllyPose(ally, false);
       ally.rescueRing.visible = true;
       ally.mist.visible = true;
     }
-    this.rescued = 2;
     this.setBarRatio(this.bossShieldFill, 1, 4);
     this.callbacks.onBossShield(CHAPTER4_BOSS_MAX_SHIELD, CHAPTER4_BOSS_MAX_SHIELD);
     this.callbacks.onBossState(this.bossState);
-    this.callbacks.onAllies(2, 4);
-    this.callbacks.onProgress(2, 4);
+    this.callbacks.onAllies(this.rescued, 4);
+    this.callbacks.onProgress(this.rescued, 4);
     this.scene.shake(0.6);
     this.scene.burstAt(this.bossRoot.position, VISUAL_COLORS.red, 65, 8, 1.1);
     this.sound.playDamage();
@@ -1033,17 +1234,20 @@ export class Chapter4System {
   }
 
   private poisonBoss(): void {
+    const direction = this.bossRoot.position.clone().sub(this.player.position).setY(0).normalize();
+    this.scene.playAttack("inject", { x: direction.x, y: direction.z }, this.bossRoot.position);
     const shielded = this.bossShieldValue > 0;
     const requestedDamage = shielded ? 0 : CHAPTER4_BOSS_MAX_HP / 2;
     const dealt = this.damageBoss(requestedDamage);
     if (dealt <= 0) return;
     this.critCooldown = CRIT_COOLDOWN;
     this.lastCritDamage = dealt;
-    this.bossFlashRemaining = 0.12;
+    this.bossFlashRemaining = 0.08;
     this.updateBossVisual(0);
-    if (this.bossHp > 0) this.callbacks.onHitStop(HIT_STOP_DURATION);
+    this.callbacks.onHitStop(HIT_STOP_DURATION);
     this.callbacks.onCrit(dealt);
-    this.scene.shake(0.46);
+    this.scene.shake(0.45, 0.3);
+    this.scene.burstAt(this.bossRoot.position, VISUAL_COLORS.teal, 5, 5, 0.3);
     this.scene.burstAt(this.bossRoot.position, VISUAL_COLORS.teal, 55, 9, 1);
     this.scene.burstAt(this.bossRoot.position, 0xf4fffd, 24, 6, 0.7);
     this.spawnRing(this.bossRoot.position, VISUAL_COLORS.teal, 0.62, 8, 0.16);
@@ -1055,13 +1259,14 @@ export class Chapter4System {
   private damagePlayer(amount: number): void {
     if (this.damageCooldown > 0 || this.player.isInvulnerable || this.isHidden() || this.defeated || this.completionTimer >= 0) return;
     this.damageCooldown = 0.9;
-    this.growth.damage(amount);
+    const damage = this.equipment.reduceDamage(amount);
+    this.growth.damage(damage);
     this.player.hit();
     this.scene.redBurst();
     this.scene.shake(0.14);
     this.sound.playDamage();
     this.callbacks.onDamage();
-    this.callbacks.onMessage(`受到教条攻击，HP -${amount}。B 烟雾可隐匿并打断冲锋。`);
+    this.callbacks.onMessage(`受到教条攻击，HP -${damage}。B 烟雾可隐匿并打断冲锋。`);
     if (this.growth.value.hp <= 0) {
       this.defeated = true;
       this.callbacks.onDefeat();
@@ -1073,9 +1278,13 @@ export class Chapter4System {
     if (this.completionTimer >= 0) return;
     this.completionTimer = 0;
     this.bossState = "stunned";
+    for (const ally of this.allies) ally.ai.celebrate();
+    this.injectionZone.visible = false;
+    this.rescueGuide.visible = false;
     this.bossWarning.visible = false;
     this.bossShield.visible = false;
     this.callbacks.onBossState(this.bossState);
+    this.field.shatter();
     this.scene.clearFog();
     this.scene.shake(0.55);
     this.scene.redBurst(this.bossRoot.position);
@@ -1087,15 +1296,15 @@ export class Chapter4System {
 
   private updateCompletion(dt: number): void {
     this.completionTimer += dt;
-    const progress = Math.min(1, this.completionTimer / COMPLETION_DURATION);
+    const progress = Math.min(1, this.completionTimer / 0.25);
     this.bossRoot.position.y = -progress * 2.2;
     this.bossRoot.rotation.z = progress * 0.32;
     this.bossRoot.scale.setScalar(1 - progress * 0.18);
-    this.bossCore.rotation.y += dt * 1.8;
+    this.bossSprite.material.rotation += dt * 0.7;
     for (const ally of this.allies) {
-      if (ally.rescued) ally.body.position.y = Math.abs(Math.sin(this.elapsed * 5 + ally.phase)) * 0.18;
+      if (ally.rescued) ally.sprite.position.y = ALLY_STANDING_Y + Math.abs(Math.sin(this.elapsed * 5 + ally.phase)) * 0.18;
     }
-    if (this.completionTimer >= COMPLETION_DURATION && !this.completed) {
+    if (this.completionTimer >= 0.25 && !this.completed) {
       this.completed = true;
       this.bossRoot.visible = false;
       this.callbacks.onComplete();
@@ -1343,6 +1552,7 @@ export class Chapter4System {
   private publishStatsIfReady(): void {
     if (this.statsTimer < 0.1) return;
     this.statsTimer = 0;
+    this.publishHud();
     this.publishStats();
   }
 
@@ -1366,7 +1576,7 @@ export class Chapter4System {
     root.dataset.bossState = this.bossState;
     root.dataset.rescued = String(this.rescued);
     root.dataset.bossPhase = String(this.phase);
-    root.dataset.rescueProgress = (this.rescueProgress / RESCUE_DURATION).toFixed(3);
+    root.dataset.companions = JSON.stringify(this.allies.map(ally => ({ role: ally.ai.role, state: ally.ai.state, x: Number(ally.ai.x.toFixed(2)), z: Number(ally.ai.z.toFixed(2)), hp: Number(ally.hp.toFixed(1)), evading: ally.ai.evading })));
     root.dataset.poisonReady = String(this.canPoison());
     root.dataset.smoke = this.smokeRemaining.toFixed(3);
     root.dataset.playerX = this.player.position.x.toFixed(3);
@@ -1375,6 +1585,9 @@ export class Chapter4System {
     root.dataset.bossZ = this.bossRoot.position.z.toFixed(3);
     root.dataset.nearestAllyX = nearest?.root.position.x.toFixed(3) ?? "";
     root.dataset.nearestAllyZ = nearest?.root.position.z.toFixed(3) ?? "";
+    const enemy = this.field.nearest(this.player.position);
+    root.dataset.nearestEnemyX = enemy?.x.toFixed(2) ?? "";
+    root.dataset.nearestEnemyZ = enemy?.z.toFixed(2) ?? "";
     root.dataset.hidden = String(this.isHidden());
     root.dataset.crit = String(this.lastCritDamage);
     root.dataset.critCooldown = this.critCooldown.toFixed(3);
@@ -1392,5 +1605,6 @@ export class Chapter4System {
       wave.ringMaterial.dispose();
     }
     this.groundWaves.length = 0;
+    this.dangerInputs.length = 0;
   }
 }

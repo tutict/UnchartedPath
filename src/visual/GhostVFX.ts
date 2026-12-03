@@ -71,6 +71,7 @@ export class GhostVisual {
   private readonly shadow: Mesh<PlaneGeometry, MeshBasicMaterial>;
   private readonly shards: Mesh<PlaneGeometry, MeshBasicMaterial>[];
   private readonly material: SpriteMaterial;
+  private hitUntil = -1;
 
   constructor(assets: GhostVFX, position: Vector3, private readonly phase: number) {
     this.material = assets.bodyMaterial.clone();
@@ -99,7 +100,7 @@ export class GhostVisual {
     this.body.scale.y = 2.6 + (stunned ? Math.sin(elapsed * 14) * 0.12 : 0);
     this.body.material.rotation = stunned ? Math.sin(elapsed * 9 + this.phase) * 0.12 : Math.sin(elapsed * 1.2 + this.phase) * 0.025;
     this.material.opacity = stunned ? 0.26 + Math.sin(elapsed * 16 + this.phase) * 0.08 : 0.82;
-    this.material.color.setHex(stunned ? 0xd96a83 : 0xffffff);
+    this.material.color.setHex(elapsed < this.hitUntil ? 0xffffff : stunned ? 0xd96a83 : 0xffffff);
 
     const windingUp = !stunned && distance < 2.3;
     if (windingUp) {
@@ -113,6 +114,11 @@ export class GhostVisual {
       shard.rotation.z = angle;
       shard.visible = !stunned || Math.sin(elapsed * 12 + index) > -0.2;
     }
+  }
+
+  hit(elapsed: number): void {
+    this.hitUntil = elapsed + 0.08;
+    this.material.color.setHex(0xffffff);
   }
 
   dispose(): void {

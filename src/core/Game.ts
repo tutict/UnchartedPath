@@ -1,16 +1,20 @@
+import { Vector3 } from "three";
 import { GamePhase, GameState } from "./GameState";
-import { CHAPTER_ACTION_LABELS } from "./ChapterConfig";
+import { EquipmentSystem } from "./EquipmentSystem";
+import { CHAPTER1_FRAGMENT_TARGET, CHAPTER_ACTION_LABELS } from "./ChapterConfig";
+import { getScreenEdgeMarker, type ScreenEdge, type ScreenEdgeMarker } from "./WaypointMath";
 import { GameLoop } from "./GameLoop";
 import { GameSettings, type GameSettingsData } from "./GameSettings";
 import { InputManager } from "./InputManager";
 import { PlayerGrowth } from "./PlayerGrowth";
 import { SoundManager } from "./SoundManager";
 import { GameScene } from "../scene/GameScene";
-import { Chapter1System } from "../systems/Chapter1System";
-import { Chapter2System, type Chapter2Callbacks } from "../systems/Chapter2System";
-import { Chapter3System, type Chapter3Callbacks } from "../systems/Chapter3System";
+import { Chapter1System, type Chapter1Callbacks } from "../systems/Chapter1System";
+import { Chapter2System, TREE_SOUL_TARGET } from "../systems/Chapter2System";
+import { Chapter3System, WALL_ENERGY_TARGET } from "../systems/Chapter3System";
 import { Chapter4System, type Chapter4Callbacks } from "../systems/Chapter4System";
 import { FinaleSystem } from "../systems/FinaleSystem";
+import { RecoverySystem } from "../systems/RecoverySystem";
 import { GameUI } from "../ui/GameUI";
 import { VirtualGamepad } from "../ui/VirtualGamepad";
 
@@ -30,6 +34,8 @@ export class Game {
   private scene: GameScene | null = null;
   private input: InputManager | null = null;
   private gamepad: VirtualGamepad | null = null;
+  private equipment: EquipmentSystem | null = null;
+  private recovery: RecoverySystem | null = null;
   private sound: SoundManager | null = null;
   private chapter: ActiveChapter | null = null;
   private loop: GameLoop | null = null;
@@ -45,6 +51,8 @@ export class Game {
   private journeyStartedAt = 0;
   private pausedAt = 0;
   private pausedDuration = 0;
+  private threatIndicatorCooldown = 0;
+  private readonly projectedThreat = new Vector3();
 
   constructor(private readonly container: HTMLElement) {}
 
@@ -77,18 +85,16 @@ export class Game {
     this.gamepad = gamepad;
 
     this.sound = new SoundManager(this.settings.value.sfxVolume);
-    this.chapter = new Chapter1System(scene, this.growth, this.sound, input, {
-      onProgress: (collected, target) => ui.setHud(collected, target),
-      onEnergy: (energy, maxEnergy) => ui.setEnergy(energy, maxEnergy),
-      onHealth: (hp, maxHp) => ui.setHealth(hp, maxHp),
-      onDashCooldown: (remaining, duration) => ui.setDashCooldown(remaining, duration),
-      onDamage: () => ui.flashDamage(),
-      onDash: () => ui.flashDash(),
-      onPulse: () => ui.flashPulse(),
-      onMessage: (message) => ui.showSubtitle(message, 5200),
-      onComplete: () => { void this.advanceChapter(2); },
-      onDefeat: () => this.finish(GamePhase.LOSE),
+    this.recovery = new RecoverySystem(scene, this.growth, this.sound, (health, energy, tree) => {
+      const restored = [
+        health > 0 && `生命 +${Math.round(health)}`,
+        energy > 0 && `能量 +${Math.round(energy)}`,
+        tree > 0 && `愿望树 +${Math.round(tree)}`,
+      ].filter(Boolean);
+      if (restored.length > 0) ui.showSubtitle(restored.join(" · "), 1800);
     });
+    this.equipment = new EquipmentSystem(scene);
+    this.createChapter(1);
 
     this.loop = new GameLoop(
       (deltaTime) => this.update(deltaTime),
@@ -103,13 +109,14 @@ export class Game {
   async start(): Promise<void> {
     if (!this.initialized || this.disposed || this.state.value === GamePhase.PLAYING) return;
     await this.sound?.unlock();
-    if (this.disposed) return;
+    if (this.disposed || this.isPlaying()) return;
 
     this.reset();
     this.journeyStartedAt = performance.now();
     this.state.set(GamePhase.PLAYING);
     this.interludeActive = true;
     this.input?.setActive(false);
+    this.gamepad?.setActive(false);
     this.loop?.setLogicPaused(true);
     await this.ui?.showChapterInterlude(
       1,
@@ -121,6 +128,7 @@ export class Game {
     if (this.disposed || !this.isPlaying()) return;
     this.interludeActive = false;
     this.input?.setActive(true);
+    this.gamepad?.setActive(true);
     this.loop?.setLogicPaused(false);
     this.ui?.showSubtitle("提灯照亮的地方，才是你真正拥有的视野。", 4600);
   }
@@ -128,7 +136,6 @@ export class Game {
   pause(): void {
     if (this.chapter instanceof FinaleSystem) return;
     if (this.state.value === GamePhase.PLAYING && !this.interludeActive) {
-      if (this.chapter instanceof Chapter3System) this.chapter.cancelCharge();
       this.state.set(GamePhase.PAUSED);
     }
   }
@@ -147,11 +154,16 @@ export class Game {
     this.transitionToken += 1;
     this.interludeActive = false;
     this.hitStopRemaining = 0;
+    this.ui?.setHitStop(0);
     this.rescuedAllies = 0;
     this.pausedDuration = 0;
     this.pausedAt = 0;
     this.reportedProgress.clear();
+    this.ui?.setThreatIndicators([]);
     this.growth.reset();
+    this.equipment?.reset();
+    this.ui?.resetRelics();
+    this.ui?.hideTreeHud();
     this.chapter?.dispose();
     this.chapter = null;
     this.scene?.reset();
@@ -165,7 +177,7 @@ export class Game {
     this.state.set(GamePhase.MENU);
     this.ui?.setChapter(1, "迷雾破局", "提灯旅人", "觉醒冲刺");
     this.updateActionLabels(1);
-    this.ui?.setHud(0, 24);
+    this.ui?.setHud(0, CHAPTER1_FRAGMENT_TARGET);
     this.ui?.setEnergy(this.growth.value.energy, this.growth.value.maxEnergy);
     this.ui?.setHealth(this.growth.value.hp, this.growth.value.maxHp);
     this.ui?.hideSubtitle();
@@ -189,6 +201,8 @@ export class Game {
     this.gamepad?.dispose();
     this.input?.dispose();
     this.chapter?.dispose();
+    this.equipment?.dispose();
+    this.recovery?.dispose();
     this.sound?.dispose();
     this.scene?.dispose();
     this.ui?.dispose();
@@ -196,6 +210,8 @@ export class Game {
     this.chapter = null;
     this.input = null;
     this.gamepad = null;
+    this.equipment = null;
+    this.recovery = null;
     this.sound = null;
     this.scene = null;
     this.ui = null;
@@ -221,15 +237,12 @@ export class Game {
       return;
     }
 
+    if (this.chapter && !this.chapter.isComplete) this.recovery?.update(deltaTime);
     this.chapter?.update(deltaTime);
     this.trackCollection();
     this.scene?.player.update(deltaTime, this.elapsedTime);
     this.scene?.update(deltaTime);
-    if (this.chapter instanceof Chapter2System) {
-      const growth = this.growth.value;
-      if (growth.routeLocked) this.ui?.setRouteState(true, growth.lockTimer);
-      else this.ui?.setObjective(growth.route === "shortcut" ? `捷径加速 · ${Math.ceil(growth.lockTimer)} 秒后自废武功` : `蓄拳 ${growth.fistCharge}/4 · 成长 ${growth.size.toFixed(1)}/2.07`);
-    }
+    if (this.chapter instanceof Chapter2System && !this.interludeActive) this.updateThreatIndicators(deltaTime, this.chapter);
   }
 
   private createChapter(chapterNumber: number): void {
@@ -237,8 +250,10 @@ export class Game {
     const input = this.input;
     const sound = this.sound;
     const ui = this.ui;
-    if (!scene || !input || !sound || !ui) return;
-    const common: Chapter2Callbacks = {
+    const equipment = this.equipment;
+    if (!scene || !input || !sound || !ui || !equipment) return;
+    this.recovery?.reset();
+    const common: Chapter1Callbacks = {
       onProgress: (collected, target) => ui.setHud(collected, target),
       onEnergy: (energy, maxEnergy) => ui.setEnergy(energy, maxEnergy),
       onHealth: (hp, maxHp) => ui.setHealth(hp, maxHp),
@@ -252,23 +267,30 @@ export class Game {
         else void this.advanceChapter(chapterNumber + 1);
       },
       onDefeat: () => this.finish(GamePhase.LOSE),
+      onRecoveryDrop: position => this.recovery?.tryDrop(position),
     };
     if (chapterNumber === 1) {
       this.chapter = new Chapter1System(scene, this.growth, sound, input, common);
-      this.resetActiveChapter();
+      this.chapter.reset();
       return;
     }
     if (chapterNumber === 2) {
-      this.chapter = new Chapter2System(scene, this.growth, sound, input, common);
+      const chapter = new Chapter2System(scene, this.growth, sound, input, {
+        ...common,
+        onTree: (progress, health, wave) => ui.setTreeHud(progress, health, wave),
+      }, equipment);
+      this.chapter = chapter;
+      chapter.reset();
+      this.recovery?.reset({ health: () => chapter.treeHealth, restore: amount => chapter.restoreTreeHealth(amount) });
       return;
     }
-    const chapter3Callbacks: Chapter3Callbacks = {
-      ...common,
-      onHitStop: (seconds) => { this.hitStopRemaining = seconds; this.ui?.setHitStop(seconds); },
-      onZoomOut: () => scene.zoomOutPulse(),
-    };
     if (chapterNumber === 3) {
-      this.chapter = new Chapter3System(scene, this.growth, sound, input, chapter3Callbacks);
+      this.chapter = new Chapter3System(scene, this.growth, sound, input, {
+        ...common,
+        onHitStop: (seconds) => { this.hitStopRemaining = seconds; ui.setHitStop(seconds); },
+        onWall: hits => ui.setWallHits(hits),
+      }, equipment);
+      this.chapter.reset();
       return;
     }
     const chapter4Callbacks: Chapter4Callbacks = {
@@ -280,98 +302,68 @@ export class Game {
       onSmoke: (remaining) => ui.setSmoke(remaining),
       onCrit: (damage) => ui.showCrit(damage),
       onHitStop: (seconds) => { this.hitStopRemaining = seconds; this.ui?.setHitStop(seconds); },
-      onAllyRescued: (count) => {
-        this.rescuedAllies = count;
-        this.growth.recordAllySaved(count);
-      },
+      onAllyRescued: count => { this.rescuedAllies = count; },
     };
-    this.chapter = new Chapter4System(scene, this.growth, sound, input, chapter4Callbacks);
+    this.chapter = new Chapter4System(scene, this.growth, sound, input, chapter4Callbacks, equipment);
     ui.showBossHud();
   }
 
   private async advanceChapter(chapterNumber: number): Promise<void> {
-    if (chapterNumber < 2 || chapterNumber > 4 || this.state.value !== GamePhase.PLAYING || this.interludeActive) return;
+    if (chapterNumber < 2 || chapterNumber > 4 || !this.isPlaying() || this.interludeActive) return;
     const token = ++this.transitionToken;
     this.interludeActive = true;
+    this.ui?.setThreatIndicators([]);
     this.input?.setActive(false);
     this.gamepad?.setActive(false);
-    this.loop?.setLogicPaused(true);
     this.trackCollection();
+
+    const reward = this.equipment?.unlock(chapterNumber - 2);
+    if (reward) {
+      this.ui?.unlockRelic(reward);
+      this.sound?.playStageUp();
+      await new Promise<void>(resolve => window.setTimeout(resolve, 1500));
+    }
+    if (this.disposed || token !== this.transitionToken || !this.isPlaying()) return;
+    this.loop?.setLogicPaused(true);
     this.chapter?.dispose();
     this.chapter = null;
     this.hitStopRemaining = 0;
-    this.growth.resetChapterResources();
-    const size = chapterNumber === 2 ? 1.2 : chapterNumber === 3 ? 1.8 : 2.8;
+    this.equipment?.clearTransient();
+    this.recovery?.reset();
+    const size = chapterNumber === 2 ? 1.2 : chapterNumber === 3 ? 1.45 : 1.7;
     this.growth.setChapter(chapterNumber, size);
     this.growth.setSize(size);
     this.scene?.player.reset(size);
-    this.scene?.player.setTargetScale(size);
-    this.scene?.clearFog();
-    this.scene?.setChapterTheme(chapterNumber as 1 | 2 | 3 | 4);
-    this.updateActionLabels(chapterNumber as 1 | 2 | 3 | 4);
+    this.scene?.setChapterTheme(chapterNumber as 2 | 3 | 4);
+    this.updateActionLabels(chapterNumber as 2 | 3 | 4);
     this.ui?.hideBossHud();
-    if (chapterNumber === 2) {
-      this.scene?.setTheme("dojo");
-      this.scene?.player.setForm("fighter");
-      this.ui?.setChapter(2, "野球霸王", "像素侠客", "化劲闪避", "拳意光点");
-      this.ui?.setHud(0, 4);
-      await this.ui?.showChapterInterlude(2, "野球霸王", "第二幕 · 笨功夫与捷径", "“独孤九剑的数值再高，也高不过十级野球拳的一记平推。”", 2800);
-    } else if (chapterNumber === 3) {
-      this.scene?.setTheme("desert");
-      this.scene?.player.setForm("tree");
-      this.ui?.setChapter(3, "荒野种树", "像素树灵", "扎根突进", "技术养分");
-      this.ui?.setHud(0, 20);
-      await this.ui?.showChapterInterlude(3, "荒野种树", "第三幕 · 在无人问津处生长", "“哪怕在无人问津的沙漠里种四百年树，命运也终会眷顾勇敢之人。”", 2800);
-    } else {
-      this.scene?.setTheme("battle");
-      this.scene?.player.setForm("medic");
-      this.ui?.setChapter(4, "战地庸医", "战地庸医", "战术烟雾", "救援队友");
-      this.ui?.setHud(0, 4);
-      await this.ui?.showChapterInterlude(
-        4,
-        "战地庸医",
-        "第四幕 · 能救，也能送走",
-        "“关掉代码编辑器，打开 WPS——别怕，庸医来了，能救也能送走。”",
-        2800,
-      );
+    this.ui?.hideTreeHud();
+    const chapters = [
+      { title: "荒野护树", form: "红巾护林者", skill: "疾行冲刺", metric: "生机光球", target: TREE_SOUL_TARGET,
+        subtitle: "第二幕 · 守住愿望", quote: "“哪怕在无人问津的沙漠里种四百年树，也别让杂念毁掉它。”",
+        hint: "拦截四方来敌。A 挥拳，B 冲刺，提灯会灼烧靠近的敌人。" },
+      { title: "破壁拓荒", form: "披甲拓荒者", skill: "迎风冲刺", metric: "破壁能量", target: WALL_ENERGY_TARGET,
+        subtitle: "第三幕 · 击碎现实高墙", quote: "“独孤九剑的数值再高，也高不过十级野球拳砸开高墙的一记平推。”",
+        hint: `击败 ${WALL_ENERGY_TARGET} 名守门兵蓄满能量，沿金色箭头走向北侧破壁点；右键/B 冲刺，左键/A 重击三层高墙。` },
+      { title: "战地庸医", form: "战地庸医", skill: "战术烟雾", metric: "救援队友", target: 4,
+        subtitle: "第四幕 · 能救，也能送走", quote: "“关掉代码编辑器，打开 WPS——别怕，庸医来了，能救也能送走。”",
+        hint: "面向队友按 A 电击救援。队友自主清怪并协同破盾，贴近眩晕巨兽按 A 注射毒奶；B 烟雾避险。" },
+    ] as const;
+    const chapter = chapters[chapterNumber - 2]!;
+    this.ui?.setChapter(chapterNumber, chapter.title, chapter.form, chapter.skill, chapter.metric);
+    this.ui?.setHud(0, chapter.target);
+    await this.ui?.showChapterInterlude(chapterNumber, chapter.title, chapter.subtitle, chapter.quote, 2800);
+    if (this.disposed || token !== this.transitionToken || !this.isPlaying()) return;
+    if (chapterNumber === 4) {
+      const kit = this.equipment?.unlock(3);
+      if (kit) { this.ui?.unlockRelic(kit); this.sound?.playStageUp(); }
     }
-    this.updateActionLabels(chapterNumber as 1 | 2 | 3 | 4);
-    if (this.disposed || token !== this.transitionToken || this.state.value !== GamePhase.PLAYING) return;
     this.createChapter(chapterNumber);
-    if (chapterNumber === 2) {
-      const route = await new Promise<"shortcut" | "self-taught">((resolve) => {
-        this.ui?.showChoiceCards([
-          { id: "shortcut", title: "名门正派捷径", description: "体型立刻暴涨 50%、移速提升。15 秒后自废武功，集齐四角 4 颗金色心法球重修，再打出四记野球拳。", onSelect: () => resolve("shortcut") },
-          { id: "self-taught", title: "野球拳 · 笨功夫", description: "每 4 颗拳意蓄满一次十级野球拳。共释放 4 次震碎门派干扰，以自己的拳意突破。", onSelect: () => resolve("self-taught") },
-        ]);
-      });
-      if (this.disposed || token !== this.transitionToken) return;
-      this.resetActiveChapter();
-      this.growth.setSize(1.2);
-      this.growth.chooseRoute(route);
-      this.chooseActiveRoute(route);
-      this.ui?.setRouteState(this.growth.value.routeLocked, this.growth.value.lockTimer);
-      this.ui?.setObjective(route === "shortcut" ? "捷径已开启 · 15 秒后路线锁定" : "笨功夫 · 收集拳意光点");
-    } else if (chapterNumber === 3) {
-      this.resetActiveChapter();
-      this.ui?.setObjective("在荒野留下生机 · 撞碎现实高墙");
-    } else {
-      this.resetActiveChapter();
-      this.ui?.showBossHud();
-      this.ui?.setObjective("A 电击救援 · B 烟雾隐匿 · 四人合击破盾");
-    }
-    this.scene?.player.setTargetScale(this.growth.value.size);
     this.interludeActive = false;
     this.input?.setActive(true);
     this.gamepad?.setActive(true);
     this.loop?.setLogicPaused(false);
-    const hints = [
-      "提灯照亮的地方，才是你真正拥有的视野。",
-      "A · 每四颗拳意释放一拳，共四拳破局；B · 化劲侧滑。",
-      "移动播撒草地光痕。A 长按蓄力突进；B 根系稳固。",
-      "A · 靠近倒地队友电击救援；B · 战术烟雾隐匿并打断蓄力。",
-    ];
-    this.ui?.showSubtitle(hints[chapterNumber - 1] ?? hints[0] ?? "", 6000);
+    this.ui?.showSubtitle(chapter.hint, 6200);
   }
 
   private startFinale(): void {
@@ -384,9 +376,12 @@ export class Game {
     this.input?.setActive(false);
     this.gamepad?.setActive(false);
     this.trackCollection();
+    ui.setThreatIndicators([]);
     const allyPositions = this.chapter instanceof Chapter4System ? this.chapter.getAllyPositions() : [];
     this.chapter?.dispose();
     this.chapter = null;
+    this.equipment?.clearTransient();
+    this.recovery?.reset();
     scene.player.setTacticalActive(false);
     ui.hideBossHud();
     ui.hideSubtitle();
@@ -407,22 +402,14 @@ export class Game {
     this.loop?.setLogicPaused(false);
   }
 
-  private resetActiveChapter(): void {
-    if (!(this.chapter instanceof FinaleSystem)) this.chapter?.reset();
-  }
-
-  private chooseActiveRoute(route: "shortcut" | "self-taught"): void {
-    if (this.chapter instanceof Chapter2System) this.chapter.chooseRoute(route);
-  }
-
   private triggerPrimaryAction(): void {
-    if (this.state.value !== GamePhase.PLAYING || this.interludeActive) return;
+    if (this.state.value !== GamePhase.PLAYING || this.interludeActive || this.hitStopRemaining > 0) return;
     if (this.chapter instanceof FinaleSystem) return;
     this.chapter?.primaryAction();
   }
 
   private triggerSecondaryAction(): void {
-    if (this.state.value !== GamePhase.PLAYING || this.interludeActive) return;
+    if (this.state.value !== GamePhase.PLAYING || this.interludeActive || this.hitStopRemaining > 0) return;
     if (this.chapter instanceof FinaleSystem) return;
     this.chapter?.secondaryAction();
   }
@@ -438,6 +425,27 @@ export class Game {
   private reportProgress(chapterNumber: number, collected: number): void {
     const previous = this.reportedProgress.get(chapterNumber) ?? 0;
     this.reportedProgress.set(chapterNumber, Math.max(previous, Math.max(0, Math.floor(collected))));
+  }
+
+  private updateThreatIndicators(deltaTime: number, chapter: Chapter2System): void {
+    this.threatIndicatorCooldown = Math.max(0, this.threatIndicatorCooldown - deltaTime);
+    if (this.threatIndicatorCooldown > 0) return;
+    this.threatIndicatorCooldown = 0.1;
+    const scene = this.scene;
+    const ui = this.ui;
+    if (!scene || !ui) return;
+
+    scene.camera.updateMatrixWorld();
+    const nearestByEdge = new Map<ScreenEdge, { marker: ScreenEdgeMarker; distance: number }>();
+    for (const target of chapter.getThreatPositions()) {
+      const projected = this.projectedThreat.copy(target).setY(0.9).project(scene.camera);
+      const marker = getScreenEdgeMarker(projected.x, projected.y, projected.z);
+      if (!marker) continue;
+      const distance = target.lengthSq();
+      const current = nearestByEdge.get(marker.edge);
+      if (!current || distance < current.distance) nearestByEdge.set(marker.edge, { marker, distance });
+    }
+    ui.setThreatIndicators([...nearestByEdge.values()].map(entry => entry.marker));
   }
 
   private get totalCollected(): number {

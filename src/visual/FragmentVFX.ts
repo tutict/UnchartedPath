@@ -20,7 +20,7 @@ import {
   TorusGeometry,
   Vector3,
 } from "three";
-import { VISUAL_COLORS } from "./VisualConfig";
+import { FRAGMENT_GLOW_LIMIT, VISUAL_COLORS } from "./VisualConfig";
 
 function createGlowTexture(): CanvasTexture {
   const canvas = document.createElement("canvas");
@@ -82,7 +82,7 @@ export class FragmentVFX {
   private readonly glowTexture = createGlowTexture();
   private readonly glowGeometry = new BufferGeometry();
   private readonly glowMaterial: PointsMaterial;
-  private readonly glowPositions = new Float32Array(25 * 3);
+  private readonly glowPositions = new Float32Array(FRAGMENT_GLOW_LIMIT * 3);
   private readonly cores: InstancedMesh;
   private readonly rings: InstancedMesh;
   private readonly glows: Points;
@@ -93,8 +93,8 @@ export class FragmentVFX {
   private readonly euler = new Euler();
 
   constructor(scene: Object3D) {
-    this.cores = new InstancedMesh(this.coreGeometry, this.coreMaterial, 25);
-    this.rings = new InstancedMesh(this.ringGeometry, this.ringMaterial, 25);
+    this.cores = new InstancedMesh(this.coreGeometry, this.coreMaterial, FRAGMENT_GLOW_LIMIT);
+    this.rings = new InstancedMesh(this.ringGeometry, this.ringMaterial, FRAGMENT_GLOW_LIMIT);
     this.cores.instanceMatrix.setUsage(DynamicDrawUsage);
     this.rings.instanceMatrix.setUsage(DynamicDrawUsage);
     this.cores.frustumCulled = false;

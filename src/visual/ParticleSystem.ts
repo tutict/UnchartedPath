@@ -19,13 +19,13 @@ export class ParticleSystem {
   private readonly baseColors = new Float32Array(this.max * 3);
   private readonly velocities = new Float32Array(this.max * 3);
   private readonly life = new Float32Array(this.max);
-  private readonly maxLife = new Float32Array(this.max);
   private readonly geometry = new BufferGeometry();
   private readonly material: PointsMaterial;
   private readonly points: Points;
   private readonly color = new Color();
   private cursor = 0;
   private highWaterMark = 0;
+  private capacity: number = this.max;
 
   constructor(scene: Scene) {
     for (let index = 0; index < this.max; index += 1) this.positions[index * 3 + 1] = -999;
@@ -48,12 +48,8 @@ export class ParticleSystem {
   }
 
   reset(): void {
-    this.cursor = 0;
-    this.highWaterMark = 0;
-    this.geometry.setDrawRange(0, 0);
-    this.life.fill(0);
-    for (let index = 0; index < this.max; index += 1) this.positions[index * 3 + 1] = -999;
-    this.geometry.attributes.position!.needsUpdate = true;
+    this.capacity = this.max;
+    this.clear();
     for (let index = 0; index < 54; index += 1) {
       const angle = index * 2.399;
       const radius = 4 + (index % 17) * 1.05;
@@ -67,6 +63,23 @@ export class ParticleSystem {
         80 + (index % 20),
       );
     }
+    this.flush();
+  }
+
+  setCapacity(capacity: number): void {
+    const next = Math.max(1, Math.min(this.max, capacity));
+    if (next === this.capacity) return;
+    this.capacity = next;
+    this.clear();
+  }
+
+  private clear(): void {
+    this.cursor = 0;
+    this.highWaterMark = 0;
+    this.geometry.setDrawRange(0, 0);
+    this.life.fill(0);
+    for (let index = 0; index < this.max; index += 1) this.positions[index * 3 + 1] = -999;
+    this.geometry.attributes.position!.needsUpdate = true;
   }
 
   goldBurst(position: Vector3, count = 18): void {
@@ -75,6 +88,24 @@ export class ParticleSystem {
 
   burstAt(position: Vector3, color: number, count: number, speed: number, life: number): void {
     this.burst(position, color, count, speed, life);
+  }
+
+  hitSparks(position: Vector3, color: number, count = 5): void {
+    for (let index = 0; index < count; index += 1) {
+      const angle = count > 1 ? index * Math.PI / (count - 1) : Math.PI / 2;
+      const radius = 0.9 + (index % 2) * 0.12;
+      this.spawn(
+        position.x + Math.cos(angle) * radius,
+        position.y,
+        position.z + Math.sin(angle) * radius,
+        color,
+        1,
+        4.4,
+        0.36,
+        4,
+      );
+    }
+    this.flush();
   }
 
   redBurst(position: Vector3, count = 12): void {
@@ -93,6 +124,7 @@ export class ParticleSystem {
         0.38,
       );
     }
+    this.flush();
   }
 
   update(deltaTime: number): void {
@@ -115,9 +147,7 @@ export class ParticleSystem {
     }
     while (this.highWaterMark > 0 && this.life[this.highWaterMark - 1]! <= 0) this.highWaterMark -= 1;
     if (this.highWaterMark === 0) this.cursor = 0;
-    this.geometry.setDrawRange(0, this.highWaterMark);
-    this.geometry.attributes.position!.needsUpdate = true;
-    this.geometry.attributes.color!.needsUpdate = true;
+    this.flush();
   }
 
   dispose(): void {
@@ -127,7 +157,7 @@ export class ParticleSystem {
   }
 
   private burst(position: Vector3, color: number, count: number, speed: number, life: number): void {
-    for (let index = 0; index < count; index += 1) {
+    for (let index = 0; index < Math.min(count, this.capacity); index += 1) {
       const horizontal = speed * (0.35 + Math.random() * 0.65);
       this.spawn(
         position.x,
@@ -140,6 +170,7 @@ export class ParticleSystem {
         (Math.random() - 0.25) * speed,
       );
     }
+    this.flush();
   }
 
   private spawn(
@@ -155,7 +186,7 @@ export class ParticleSystem {
     this.color.setHex(color);
     for (let n = 0; n < count; n += 1) {
       const index = this.cursor;
-      this.cursor = (this.cursor + 1) % this.max;
+      this.cursor = (this.cursor + 1) % this.capacity;
       this.highWaterMark = Math.max(this.highWaterMark, index + 1);
       const offset = index * 3;
       const angle = Math.random() * Math.PI * 2;
@@ -166,7 +197,6 @@ export class ParticleSystem {
       this.velocities[offset + 1] = lift + Math.random() * speed * 0.25;
       this.velocities[offset + 2] = Math.sin(angle) * speed * (0.25 + Math.random() * 0.75);
       this.life[index] = life;
-      this.maxLife[index] = life;
       this.baseColors[offset] = this.color.r;
       this.baseColors[offset + 1] = this.color.g;
       this.baseColors[offset + 2] = this.color.b;
@@ -174,6 +204,9 @@ export class ParticleSystem {
       this.colors[offset + 1] = this.color.g;
       this.colors[offset + 2] = this.color.b;
     }
+  }
+
+  private flush(): void {
     this.geometry.setDrawRange(0, this.highWaterMark);
     this.geometry.attributes.position!.needsUpdate = true;
     this.geometry.attributes.color!.needsUpdate = true;

@@ -28,31 +28,31 @@ import {
   Vector3,
 } from "three";
 import type { GameScene } from "../scene/GameScene";
+import { ALLY_ROLES, createAllyCheerFrames } from "../utils/PixelArtGenerator";
+import { CompanionAI } from "../entities/CompanionAI";
 import type { SoundManager } from "../core/SoundManager";
-import { VISUAL_COLORS, VISUAL_TUNING } from "../visual/VisualConfig";
+import { FINALE_PARTICLES, VISUAL_COLORS, VISUAL_TUNING } from "../visual/VisualConfig";
 
-const DURATION = 5.8;
+import { FINALE_DURATION, MEMORY_LOCK_TIMES } from "../core/ChapterConfig";
 const TREE_COUNT = 18;
-const AMBIENT_COUNT = 80;
-const FIST_COUNT = 72;
-const GATHER_COUNT = 84;
+const { feathers: AMBIENT_COUNT, embers: FIST_COUNT, gathering: GATHER_COUNT } = FINALE_PARTICLES;
 
 /** The parent GameScene will add "finale" to its public theme union. */
 interface FinaleScene {
   readonly camera: PerspectiveCamera;
   readonly world: Group;
   readonly player: GameScene["player"];
-  setTheme(theme: "ruins" | "dojo" | "desert" | "finale"): void;
+  setTheme(theme: "finale"): void;
   clearFog(): void;
   burstAt(position: Vector3, color: number, count: number, speed: number, life: number): void;
 }
 
 interface Teammate {
+  readonly ai: CompanionAI;
   readonly sprite: Sprite;
   readonly halo: Sprite;
-  readonly angle: number;
   readonly phase: number;
-  readonly start: Vector3;
+  readonly frames: readonly [CanvasTexture, CanvasTexture];
 }
 
 interface TreeSeed {
@@ -62,28 +62,6 @@ interface TreeSeed {
   readonly delay: number;
   readonly rotation: number;
 }
-
-const CHEER_A = [
-  "................", "......kkkk......", ".....kddddk.....", ".....kffffk.....",
-  "......kkkk......", "..c...bbbb...c..", ".ccc.bbbbbb.ccc.", ".ccccbbbbbbcccc.",
-  "..cc.bbbbbb.cc..", ".....bbbbbb.....", ".....bb..bb.....", "....bbb..bbb....",
-  "....kk....kk....", "...kkk....kkk...", "................", "................",
-];
-
-const CHEER_B = [
-  "................", "......kkkk......", ".....kddddk.....", ".....kffffk.....",
-  "......kkkk......", ".c...bbbbbb...c.", "ccc.bbbbbbbb.ccc", "ccccbbbbbbbbcccc",
-  ".cc.bbbbbbbb.cc.", ".....bbbbbb.....", "....bbb..bbb....", "...bbb....bbb...",
-  "...kk......kk...", "..kkk......kkk..", "................", "................",
-];
-
-const PIXEL_PALETTE: Readonly<Record<string, string>> = {
-  k: "#18222d",
-  d: "#e8b77a",
-  f: "#fff1bd",
-  b: "#2dd4bf",
-  c: "#fbbf24",
-};
 
 function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));
@@ -115,8 +93,8 @@ export class FinaleSystem {
   private readonly dummy = new Object3D();
   private readonly color = new Color();
   private readonly teammates: Teammate[] = [];
+  private teammatesTime = 0;
   private readonly treeSeeds: TreeSeed[] = [];
-  private readonly cheerTextures: CanvasTexture[] = [];
   private readonly ambientPositions = new Float32Array(AMBIENT_COUNT * 3);
   private readonly ambientSeeds = new Float32Array(AMBIENT_COUNT * 4);
   private readonly ambientColors = new Float32Array(AMBIENT_COUNT * 3);
@@ -295,8 +273,8 @@ export class FinaleSystem {
   update(deltaTime: number): void {
     if (this.disposed || this.completed) return;
     if (!Number.isFinite(deltaTime) || deltaTime <= 0) return;
-    this.elapsed = Math.min(DURATION, this.elapsed + deltaTime);
-    while (this.locksPlayed < 3 && this.elapsed >= [1.2, 1.8, 2.4][this.locksPlayed]!) {
+    this.elapsed = Math.min(FINALE_DURATION, this.elapsed + deltaTime);
+    while (this.locksPlayed < 3 && this.elapsed >= MEMORY_LOCK_TIMES[this.locksPlayed]!) {
       this.sound.playMemoryLock(this.locksPlayed++);
     }
     if (this.elapsed >= 2.6 && !this.worldRevealed) {
@@ -306,7 +284,7 @@ export class FinaleSystem {
     }
     this.updateVisuals(this.elapsed);
     this.onProgress?.(this.elapsed);
-    if (this.elapsed < DURATION) return;
+    if (this.elapsed < FINALE_DURATION) return;
 
     this.completed = true;
     const callback = this.onComplete;
@@ -333,7 +311,6 @@ export class FinaleSystem {
     this.textures.clear();
     this.teammates.length = 0;
     this.treeSeeds.length = 0;
-    this.cheerTextures.length = 0;
     this.scene.camera.position.copy(this.initialCameraPosition);
     this.scene.camera.quaternion.copy(this.initialCameraQuaternion);
   }
@@ -417,11 +394,14 @@ export class FinaleSystem {
   }
 
   private buildTeammates(): void {
-    this.cheerTextures.push(this.createPixelTexture(CHEER_A), this.createPixelTexture(CHEER_B));
-    for (let index = 0; index < 4; index += 1) {
+    for (const [index, role] of ALLY_ROLES.entries()) {
+      const [battle, cheer] = createAllyCheerFrames(role);
+      const start = this.allyPositions[index]!;
+      const ai = new CompanionAI(role, index, { x: start.x, z: start.z });
+      ai.celebrate();
+      const frames = [this.trackTexture(battle), this.trackTexture(cheer)] as const;
       const material = this.trackMaterial(new SpriteMaterial({
-        map: this.cheerTextures[index % 2] ?? null,
-        color: index % 2 === 0 ? 0xfff0ae : 0xa8ffe6,
+        map: frames[0],
         transparent: true,
         opacity: 0,
         alphaTest: 0.05,
@@ -434,28 +414,34 @@ export class FinaleSystem {
       sprite.scale.set(3.2 * this.playerScale, 3.2 * this.playerScale, 1);
       this.root.add(halo, sprite);
       this.teammates.push({
+        ai,
         sprite,
         halo,
-        angle: Math.PI / 4 + index * Math.PI / 2,
         phase: index * 1.7,
-        start: this.allyPositions[index]!.clone(),
+        frames,
       });
     }
   }
 
   private updateTeammates(time: number, reveal: number): void {
+    const dt = Math.max(0, time - this.teammatesTime);
+    this.teammatesTime = time;
     const frame = Math.floor(time * 7) % 2;
     for (let index = 0; index < this.teammates.length; index += 1) {
       const mate = this.teammates[index];
       if (!mate) continue;
       const bounce = Math.abs(Math.sin(time * 6.5 + mate.phase)) * 0.42 * reveal;
-      const radius = 3.35 * this.playerScale;
-      const gather = smoothstep(time / 1.8);
-      const x = mate.start.x + (this.center.x + Math.cos(mate.angle) * radius - mate.start.x) * gather;
-      const z = mate.start.z + (this.center.z + Math.sin(mate.angle) * radius - mate.start.z) * gather;
+      mate.ai.update(dt, {
+        enemies: [], player: { x: this.center.x, z: this.center.z }, boss: { x: this.center.x, z: this.center.z - 5, hp: 0, shield: 0 },
+        hazards: [], allRescued: true, formationScale: this.playerScale,
+        bounds: { minX: -40, maxX: 40, minZ: -40, maxZ: 40 },
+      });
+      const x = mate.ai.x, z = mate.ai.z;
       mate.sprite.position.set(x, (1.65 + bounce) * this.playerScale, z);
       mate.sprite.material.opacity = reveal;
-      mate.sprite.material.map = this.cheerTextures[frame] ?? this.cheerTextures[0] ?? null;
+      mate.sprite.material.map = mate.frames[frame]!;
+      mate.sprite.material.map.repeat.x = mate.ai.facing;
+      mate.sprite.material.map.offset.x = mate.ai.facing < 0 ? 1 : 0;
       mate.sprite.material.rotation = Math.sin(time * 4 + mate.phase) * 0.08;
       mate.halo.position.set(x, 1.3 * this.playerScale, z);
     }
@@ -543,24 +529,6 @@ export class FinaleSystem {
     target[offset] = this.color.r * brightness;
     target[offset + 1] = this.color.g * brightness;
     target[offset + 2] = this.color.b * brightness;
-  }
-
-  private createPixelTexture(frame: readonly string[]): CanvasTexture {
-    const canvas = document.createElement("canvas");
-    canvas.width = 16;
-    canvas.height = 16;
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("Unable to create the finale teammate texture.");
-    context.imageSmoothingEnabled = false;
-    for (const [y, row] of frame.entries()) {
-      for (const [x, pixel] of [...row].entries()) {
-        const color = PIXEL_PALETTE[pixel];
-        if (!color) continue;
-        context.fillStyle = color;
-        context.fillRect(x, y, 1, 1);
-      }
-    }
-    return this.trackTexture(this.configureTexture(canvas));
   }
 
   private createFeatherTexture(): CanvasTexture {

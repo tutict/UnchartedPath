@@ -2,6 +2,8 @@ export class SoundManager {
   private context: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private masterVolume: number;
+  private fragmentStreak = 0;
+  private lastFragmentTime = Number.NEGATIVE_INFINITY;
 
   constructor(initialVolume = 0.7) {
     this.masterVolume = this.clampVolume(initialVolume);
@@ -56,7 +58,13 @@ export class SoundManager {
 
   playFragment(index: number): void {
     const notes = [659.25, 783.99, 880, 987.77, 1046.5];
-    const frequency = notes[index % notes.length] ?? 880;
+    const now = this.context?.currentTime ?? performance.now() / 1000;
+    this.fragmentStreak = now - this.lastFragmentTime <= 1.5
+      ? Math.min(this.fragmentStreak + 1, 12)
+      : 0;
+    this.lastFragmentTime = now;
+    const pitch = 1 + this.fragmentStreak * 0.03;
+    const frequency = (notes[index % notes.length] ?? 880) * pitch;
     this.tone(frequency, 0.13, "sine", 0.075);
     this.tone(frequency * 1.5, 0.16, "sine", 0.04, 0.045);
   }

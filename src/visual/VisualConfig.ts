@@ -29,8 +29,13 @@ export const VISUAL_TUNING = {
   lanternBaseRadius: 14,
   lanternRadiusPerFragment: 0.08,
   lanternMaxRadius: 16,
-  maxParticles: 320,
+  maxParticles: 300,
 } as const;
+
+export const FRONTIER_GRASS_LIMIT = 48;
+export const TREE_GRASS_LIMIT = 90;
+export const FRAGMENT_GLOW_LIMIT = 25;
+export const FINALE_PARTICLES = { feathers: 80, embers: 72, gathering: 84 } as const;
 
 export const CSS_VISUAL_TOKENS = {
   background: "#0a111d",

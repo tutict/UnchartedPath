@@ -1,10 +1,15 @@
 import {
   AdditiveBlending,
+  BufferGeometry,
+  DoubleSide,
+  Float32BufferAttribute,
+  Group,
   Mesh,
   MeshBasicMaterial,
   RingGeometry,
   Vector3,
 } from "three";
+import { CHAPTER1_FRAGMENT_TARGET } from "../core/ChapterConfig";
 import type { InputManager } from "../core/InputManager";
 import type { PlayerGrowth } from "../core/PlayerGrowth";
 import type { SoundManager } from "../core/SoundManager";
@@ -13,12 +18,26 @@ import { FragmentVFX, type FragmentVisual } from "../visual/FragmentVFX";
 import { GhostVFX, type GhostVisual } from "../visual/GhostVFX";
 import { VISUAL_COLORS } from "../visual/VisualConfig";
 
-export const CHAPTER1_FRAGMENT_TARGET = 24;
-export const CHAPTER1_FRAGMENT_TOTAL = 25;
 
 const PULSE_COST = 12;
 const DASH_COOLDOWN = 2.6;
 const ARENA_LIMIT = 19;
+const WAYPOINT_FRAGMENT_LIMIT = 8;
+
+function createFragmentArrow() {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", new Float32BufferAttribute([
+    0, 0, 0.39, -0.25, 0, -0.21, 0.25, 0, -0.21,
+  ], 3));
+  return new Mesh(geometry, new MeshBasicMaterial({
+    color: 0xffcf70,
+    transparent: true,
+    blending: AdditiveBlending,
+    depthWrite: false,
+    side: DoubleSide,
+    toneMapped: false,
+  }));
+}
 
 interface Fragment {
   visual: FragmentVisual;
@@ -54,6 +73,7 @@ export interface Chapter1Callbacks {
   onMessage: (message: string) => void;
   onComplete: () => void;
   onDefeat: () => void;
+  onRecoveryDrop?: (position: Vector3) => void;
 }
 
 const FRAGMENT_POSITIONS: readonly (readonly [number, number])[] = [
@@ -61,8 +81,7 @@ const FRAGMENT_POSITIONS: readonly (readonly [number, number])[] = [
   [-7,2], [-10,4], [-11,0], [-8,-3],
   [-9,-10], [-5,-12], [-2,-10], [-6,-7],
   [6,-10], [10,-12], [12,-8], [8,-5],
-  [13,3], [11,7], [7,8], [8,3],
-  [2,12], [-3,14], [-7,11], [-2,9], [0,16],
+  [11,7], [7,8], [3,12], [0,7],
 ];
 
 const GHOST_POSITIONS: readonly (readonly [number, number])[] = [
@@ -74,6 +93,16 @@ export class Chapter1System {
   private readonly fragments: Fragment[] = [];
   private readonly ghosts: Ghost[] = [];
   private readonly waves: Wave[] = [];
+  private readonly waypoint = new Group();
+  private readonly waypointArrow = createFragmentArrow();
+  private readonly waypointHalo = new Mesh(new RingGeometry(2.37, 2.45, 64), new MeshBasicMaterial({
+    color: 0xffc46a,
+    transparent: true,
+    opacity: 0.19,
+    depthWrite: false,
+    blending: AdditiveBlending,
+    toneMapped: false,
+  }));
   private readonly fragmentVfx: FragmentVFX;
   private readonly ghostVfx = new GhostVFX();
   private readonly offset = new Vector3();
@@ -97,6 +126,13 @@ export class Chapter1System {
     private readonly input: InputManager,
     private readonly callbacks: Chapter1Callbacks,
   ) {
+    this.waypointArrow.name = "fragment-waypoint";
+    this.waypointArrow.renderOrder = 6;
+    this.waypointHalo.rotation.x = -Math.PI / 2;
+    this.waypointHalo.renderOrder = 6;
+    this.waypoint.add(this.waypointArrow, this.waypointHalo);
+    this.setWaypointVisible(false);
+    this.scene.world.add(this.waypoint);
     this.fragmentVfx = new FragmentVFX(scene.world);
     this.createFragments();
     this.createGhosts();
@@ -136,11 +172,12 @@ export class Chapter1System {
     const axis = this.input.getMoveVector();
     this.scene.player.move(axis, deltaTime);
     this.updateFragments(deltaTime);
+    this.updateFragmentWaypoint();
     this.updateGhosts(deltaTime);
     this.updateWaves(deltaTime);
     this.updateEntityVisuals();
 
-    const baseRadius = 4.2 + Math.floor(this.collected / 4) * 0.75;
+    const baseRadius = 4.2 + this.collected * 0.19;
     this.scene.setRevealRadius(this.damageRevealTimer > 0 ? baseRadius * 0.68 : baseRadius);
     this.callbacks.onEnergy(this.growth.value.energy, this.growth.value.maxEnergy);
     this.callbacks.onHealth(this.growth.value.hp, this.growth.value.maxHp);
@@ -158,6 +195,7 @@ export class Chapter1System {
     }
 
     this.sound.playPulse();
+    this.scene.playAttack();
     this.callbacks.onPulse();
     this.spawnWave(VISUAL_COLORS.gold, 0.65, 7.5, 0.12);
     for (const fragment of this.fragments) {
@@ -171,6 +209,8 @@ export class Chapter1System {
       if (distance <= 6.2) {
         ghost.stun = 2.2;
         if (distance > 0.01) ghost.knockback.copy(this.offset.normalize()).multiplyScalar(8);
+        ghost.visual.hit(this.elapsed);
+        this.scene.hitSparks(ghost.visual.root.position, 0xff547a, 5);
         this.scene.redBurst(ghost.visual.root.position);
       }
     }
@@ -189,6 +229,8 @@ export class Chapter1System {
       if (this.offset.length() <= 3) {
         ghost.stun = 1.8;
         ghost.knockback.copy(this.offset.normalize()).multiplyScalar(11);
+        ghost.visual.hit(this.elapsed);
+        this.scene.hitSparks(ghost.visual.root.position, 0xff547a, 5);
         this.scene.redBurst(ghost.visual.root.position);
       }
     }
@@ -204,6 +246,7 @@ export class Chapter1System {
     this.completionTimer = -1;
     this.finished = false;
     this.defeatNotified = false;
+    this.setWaypointVisible(false);
     for (const fragment of this.fragments) {
       fragment.state = "idle";
       fragment.visual.root.visible = fragment.availableAt === 0;
@@ -240,16 +283,22 @@ export class Chapter1System {
     this.waves.length = 0;
     this.fragmentVfx.dispose();
     this.ghostVfx.dispose();
+    this.waypoint.removeFromParent();
+    this.waypointArrow.geometry.dispose();
+    this.waypointArrow.material.dispose();
+    this.waypointHalo.geometry.dispose();
+    this.waypointHalo.material.dispose();
   }
 
   private createFragments(): void {
     for (const [index, position] of FRAGMENT_POSITIONS.entries()) {
-      const visual = this.fragmentVfx.create(new Vector3(position[0], 0, position[1]), index * 0.71);
+      const home = this.scene.legalSpawn(position[0], position[1], new Vector3());
+      const visual = this.fragmentVfx.create(home, index * 0.71);
       this.fragments.push({
         visual,
         home: visual.root.position.clone(),
         phase: index * 0.71,
-        availableAt: Math.floor(index / 4) * 8,
+        availableAt: Math.floor(index / 4) * 10,
         state: "idle",
       });
       visual.root.visible = index < 4;
@@ -291,18 +340,49 @@ export class Chapter1System {
     }
   }
 
+  private updateFragmentWaypoint(): void {
+    if (CHAPTER1_FRAGMENT_TARGET - this.collected > WAYPOINT_FRAGMENT_LIMIT) {
+      this.setWaypointVisible(false);
+      return;
+    }
+
+    const nearest = this.nearestAvailableFragment();
+    if (!nearest) {
+      this.setWaypointVisible(false);
+      return;
+    }
+
+    this.fragmentDirection.copy(nearest.visual.root.position).sub(this.scene.player.position).setY(0).normalize();
+    const radius = 2.47 + Math.sin(this.elapsed * 3.8) * 0.06;
+    this.waypointHalo.position.copy(this.scene.player.position).setY(0.13);
+    this.waypointArrow.position.set(
+      this.scene.player.position.x + this.fragmentDirection.x * radius,
+      0.16,
+      this.scene.player.position.z + this.fragmentDirection.z * radius,
+    );
+    this.waypointArrow.rotation.y = Math.atan2(this.fragmentDirection.x, this.fragmentDirection.z);
+    this.waypointArrow.material.opacity = 0.48 + Math.sin(this.elapsed * 3.8) * 0.08;
+    this.setWaypointVisible(true);
+  }
+
+  private setWaypointVisible(visible: boolean): void {
+    this.waypoint.visible = visible;
+    this.waypointArrow.visible = visible;
+  }
+
   private collectFragment(fragment: Fragment): void {
     fragment.state = "collected";
     fragment.visual.root.visible = false;
     this.collected += 1;
-    this.growth.collectFragment();
+    const total = this.growth.collectFragment();
     this.scene.player.setTargetScale(this.growth.value.size);
-    this.scene.player.setLanternFragments(this.collected);
+    this.scene.player.setLanternFragments(total);
     this.scene.player.flash();
     this.scene.goldBurst();
     this.sound.playFragment(this.collected - 1);
     this.spawnWave(VISUAL_COLORS.gold, 0.35, 2.8, 0.22);
     this.callbacks.onProgress(this.collected, CHAPTER1_FRAGMENT_TARGET);
+    if (this.collected < CHAPTER1_FRAGMENT_TARGET) this.callbacks.onRecoveryDrop?.(fragment.home);
     this.publishStats();
 
     if (this.collected === CHAPTER1_FRAGMENT_TARGET) {
@@ -310,7 +390,8 @@ export class Chapter1System {
       this.sound.playBreakthrough();
       this.callbacks.onMessage("迷雾散去时，我才发现不必活在别人的视线里");
       this.completionTimer = 0;
-      this.scene.player.move({ x: 0, y: 0 }, 0);
+      this.setWaypointVisible(false);
+      this.scene.player.stop();
     } else if (this.collected === 3 || this.collected === 8) {
       this.callbacks.onMessage(this.collected === 3 ? "A · 心智净化脉冲：消耗能量，驱散红雾并吸附碎片。" : "B · 觉醒冲刺：短暂无敌，冲开追踪你的幽灵。");
     }
@@ -347,7 +428,7 @@ export class Chapter1System {
   private applyDamage(): void {
     this.damageCooldown = 1.15;
     this.damageRevealTimer = 1.8;
-    this.growth.damage(6);
+    this.growth.damage(4);
     this.growth.spendEnergy(12);
     this.scene.player.hit();
     this.scene.redBurst();
@@ -357,6 +438,7 @@ export class Chapter1System {
     this.callbacks.onMessage("那些评价试图重新把你吞没。用 A 驱散，或用 B 冲出去。");
     if (this.growth.value.hp <= 0 && !this.defeatNotified) {
       this.defeatNotified = true;
+      this.setWaypointVisible(false);
       this.callbacks.onDefeat();
     }
   }
@@ -408,7 +490,7 @@ export class Chapter1System {
     }
   }
 
-  private publishStats(): void {
+  private nearestAvailableFragment(): Fragment | null {
     let nearest: Fragment | null = null;
     let nearestDistance = Number.POSITIVE_INFINITY;
     for (const fragment of this.fragments) {
@@ -419,6 +501,11 @@ export class Chapter1System {
         nearestDistance = distance;
       }
     }
+    return nearest;
+  }
+
+  private publishStats(): void {
+    const nearest = this.nearestAvailableFragment();
     const root = this.scene.canvas.closest<HTMLElement>("[data-game-root]");
     if (!root) return;
     root.dataset.chapter = "1";

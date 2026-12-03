@@ -1411,8 +1411,10 @@ h2 {
 /* Chapter actions remain independent from the live objective and pickup counter. */
 .hud-count { color: #dbe8f6; font-size: 11px; font-variant-numeric: tabular-nums; }
 .hud-actions { display: flex; gap: 18px; margin-top: 10px; color: #b0d5cf; font-size: 10px; letter-spacing: 0.08em; }
-.game-shell:has(.game-canvas[data-theme="dojo"]) .scene-vignette,
-.game-shell:has(.game-canvas[data-theme="desert"]) .scene-vignette,
+.mouse-action-hint { display: none; margin: 6px 0 0; color: #dfc78f; font-size: 10px; line-height: 1.4; letter-spacing: 0.04em; }
+@media (any-hover: hover) and (any-pointer: fine) { .mouse-action-hint { display: block; } }
+.game-shell:has(.game-canvas[data-theme="wilderness"]) .scene-vignette,
+.game-shell:has(.game-canvas[data-theme="frontier"]) .scene-vignette,
 .game-shell:has(.game-canvas[data-theme="finale"]) .scene-vignette { opacity: 0.45; transition: opacity 0.8s; }
 .action-button span { font-size: 10px; white-space: nowrap; letter-spacing: 0; }
 .action-secondary { width: 66px; height: 66px; }
@@ -1454,4 +1456,246 @@ h2 {
 @media (prefers-reduced-motion: reduce) {
   .dmw-card, .dmw-memory, .finale-belief { transition: none; }
   .dmw-memory.is-gathering .dmw-card { animation-duration: 0.1s; }
+}
+
+/* Persistent chapter rewards and tree-defense progress. */
+.relic-bar {
+  position: absolute;
+  z-index: 6;
+  left: 50%;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  display: flex;
+  gap: 6px;
+  padding: 5px;
+  transform: translateX(-50%);
+  border: 1px solid #d9c5a238;
+  border-radius: 9px;
+  background: #111b24cb;
+  backdrop-filter: blur(12px);
+}
+.relic-slot {
+  position: relative;
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 1px solid #b3c5cc24;
+  border-radius: 5px;
+  background: #070e16aa;
+}
+.relic-slot.is-unlocked {
+  border-color: #dcca7e72;
+  background: radial-gradient(ellipse at bottom, #6c4c295e, #12212bd9 79%);
+}
+.relic-lock {
+  position: relative;
+  width: 12px;
+  height: 10px;
+  margin-top: 5px;
+  border-radius: 2px;
+  background: #768889;
+  opacity: 0.61;
+}
+.relic-lock::before {
+  position: absolute;
+  bottom: 8px;
+  left: 2px;
+  width: 8px;
+  height: 8px;
+  border: 2px solid #768889;
+  border-radius: 6px 6px 0 0;
+  content: "";
+}
+.relic-lock::after {
+  position: absolute;
+  top: 3px;
+  left: 5px;
+  width: 2px;
+  height: 4px;
+  background: #14202a;
+  content: "";
+}
+.relic-icon {
+  --unit: 3px;
+  position: relative;
+  display: none;
+  width: 24px;
+  height: 24px;
+  filter: drop-shadow(0 0 4px #ffce766b);
+}
+.relic-icon i {
+  position: absolute;
+  top: calc(var(--y) * var(--unit));
+  left: calc(var(--x) * var(--unit));
+  width: var(--unit);
+  height: var(--unit);
+  background: var(--pixel);
+}
+.relic-slot.is-unlocked .relic-lock { display: none; }
+.relic-slot.is-unlocked .relic-icon { display: block; }
+.relic-notice {
+  position: absolute;
+  z-index: 7;
+  bottom: 132px;
+  left: 50%;
+  display: grid;
+  gap: 5px;
+  width: max-content;
+  max-width: 94%;
+  padding: 10px 19px;
+  transform: translateX(-50%);
+  border: 1px solid #fcd47c75;
+  border-radius: 7px;
+  color: #fff0bb;
+  background: #211b19e8;
+  box-shadow: 0 0 32px #de973741;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+}
+.relic-notice strong { font-size: 15px; }
+.relic-notice span { color: #e0d6bd; font-size: 11px; }
+.result-relics { display: flex; justify-content: center; gap: 8px; margin: -2px 0 16px; }
+.tree-hud {
+  position: absolute;
+  z-index: 4;
+  top: 17px;
+  left: 50%;
+  width: min(450px, 43vw);
+  padding: 10px 13px 12px;
+  transform: translateX(-50%);
+  border: 1px solid #b3ed904d;
+  border-radius: 7px;
+  background: #10231cda;
+  backdrop-filter: blur(9px);
+  pointer-events: none;
+}
+.tree-hud > div:first-child { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px 12px; }
+.tree-hud strong { color: #e0ffb5; font-size: 12px; }
+.tree-hud b { margin-left: 5px; color: #a9fa86; font-variant-numeric: tabular-nums; }
+.tree-hud span { color: #d3e4ca; font-size: 10px; }
+.tree-meter { height: 6px; margin-top: 7px; overflow: hidden; border-radius: 3px; background: #182c22; }
+.tree-meter i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform: scaleX(0);
+  transform-origin: left center;
+  background: linear-gradient(90deg, #46b56b, #c7f78d);
+  transition: transform 180ms ease-out;
+}
+.game-shell:has(.interlude-overlay:not(.is-hidden)) .relic-bar:has(.is-unlocking) {
+  z-index: 13;
+  pointer-events: none;
+}
+.game-shell:has(.interlude-overlay:not(.is-hidden)) .relic-tooltip { display: none; }
+.relic-button {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.relic-button:disabled { cursor: default; }
+.relic-slot:has(.relic-button:is(:hover, :focus-visible)),
+.relic-slot.is-tooltip-pinned { z-index: 1; }
+.relic-button:focus-visible { outline: 2px solid #e2ffc2; outline-offset: 2px; }
+.relic-slot.is-unlocking { animation: relic-open-glow 1s ease-in-out 3; }
+.relic-tooltip {
+  position: absolute;
+  z-index: 14;
+  bottom: calc(100% + 9px);
+  left: 50%;
+  width: max-content;
+  max-width: min(280px, 86vw);
+  padding: 7px 10px;
+  transform: translate(-50%, 4px);
+  border: 1px solid #d5c18a8a;
+  border-radius: 4px;
+  color: #fff0c9;
+  background: #101922f2;
+  box-shadow: 0 6px 18px #03080dcc;
+  font-size: 11px;
+  line-height: 1.45;
+  text-align: center;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease-out, transform 120ms ease-out, visibility 120ms;
+}
+.relic-button:enabled:hover .relic-tooltip,
+.relic-button:focus-visible .relic-tooltip,
+.relic-slot.is-tooltip-pinned .relic-tooltip {
+  transform: translate(-50%, 0);
+  visibility: visible;
+  opacity: 1;
+}
+.threat-indicator-layer {
+  position: absolute;
+  z-index: 6;
+  inset: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  pointer-events: none;
+}
+.threat-direction {
+  position: absolute;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  transform: translate(-50%, -50%);
+}
+.threat-direction::before,
+.threat-direction::after {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border: 1px solid #ff9a88;
+  border-radius: 50%;
+  background: #b92b45;
+  box-shadow: 0 0 8px 2px #b92b458c;
+  content: "";
+}
+.threat-direction::before { animation: threat-ripple 1.15s ease-out infinite; }
+@keyframes relic-open-glow {
+  0%, 100% { border-color: #dcca7e72; box-shadow: 0 0 2px 0 #ffd36c00; }
+  50% { border-color: #ffebae; box-shadow: 0 0 12px 3px #ffd36cbd; }
+}
+@keyframes threat-ripple {
+  from { transform: scale(0.6); opacity: 0.8; }
+  to { transform: scale(2.8); opacity: 0; }
+}
+.subtitle-bar { bottom: 88px; }
+@media (max-width: 900px) {
+  .tree-hud { top: 206px; width: min(430px, 92vw); }
+  .boss-hud { top: 210px; }
+}
+@media (max-width: 720px) {
+  .relic-bar { bottom: max(12px, env(safe-area-inset-bottom)); }
+  .relic-slot { width: 30px; height: 30px; }
+  .relic-notice { bottom: 76px; }
+  .tree-hud { top: 218px; }
+  .boss-hud { top: 218px; }
+  .subtitle-bar { bottom: 142px; width: 92%; padding: 12px 16px; }
+  .subtitle-bar p { font-size: 11px; }
+}
+@media (max-width: 520px) {
+  .relic-bar { gap: 4px; padding: 4px; }
+  .relic-slot { width: 26px; height: 27px; }
+  .relic-icon { --unit: 2px; width: 16px; height: 16px; }
+  .tree-hud { top: 218px; }
+  .boss-hud { top: 218px; }
+  .relic-tooltip { max-width: min(260px, 84vw); font-size: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tree-meter i, .subtitle-bar { transition: none; }
+  .relic-slot.is-unlocking { animation: none; border-color: #ffebae; box-shadow: 0 0 0 2px #ffd36c76; }
+  .threat-direction::before, .threat-direction::after { animation: none; }
 }

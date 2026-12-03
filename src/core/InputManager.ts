@@ -13,6 +13,7 @@ const GAMEPLAY_KEYS = new Set([
   "Space",
   "KeyJ",
   "KeyK",
+  "KeyB",
 ]);
 
 const JOYSTICK_DEADZONE = 0.15;
@@ -114,7 +115,7 @@ export class InputManager {
   isActionSecondaryPressed(): boolean {
     return this.active && (
       this.keys.has("Space") ||
-      this.keys.has("KeyK") ||
+      this.keys.has("KeyK") || this.keys.has("KeyB") ||
       this.mouseSecondary ||
       this.virtualSecondary
     );
@@ -207,7 +208,7 @@ export class InputManager {
     if (event.repeat) {
       return;
     }
-    if (event.code === "Space" || event.code === "KeyK") {
+    if (event.code === "Space" || event.code === "KeyK" || event.code === "KeyB") {
       this.onSecondaryAction?.();
     } else if (event.code === "KeyJ") {
       this.onPrimaryAction?.();
@@ -227,33 +228,38 @@ export class InputManager {
 
   private readonly handlePointerMove = (event: PointerEvent): void => {
     this.updatePointer(event.clientX, event.clientY);
+    if (event.pointerType === "mouse") {
+      if (this.active && (event.button === 0 || event.button === 2)) event.preventDefault();
+      this.syncMouseButtons(event.buttons, true);
+    }
   };
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
     this.updatePointer(event.clientX, event.clientY);
-    if (!this.active || event.pointerType !== "mouse") {
+    if (event.pointerType !== "mouse") {
       return;
     }
-
-    if (event.button === 0 && !this.mousePrimary) {
-      this.mousePrimary = true;
-      this.onPrimaryAction?.();
-    } else if (event.button === 2 && !this.mouseSecondary) {
-      this.mouseSecondary = true;
-      this.onSecondaryAction?.();
-    }
+    if (this.active && (event.button === 0 || event.button === 2)) event.preventDefault();
+    this.syncMouseButtons(event.buttons, true);
   };
 
   private readonly handlePointerUp = (event: PointerEvent): void => {
     if (event.pointerType !== "mouse") {
       return;
     }
-    if (event.button === 0) {
-      this.mousePrimary = false;
-    } else if (event.button === 2) {
-      this.mouseSecondary = false;
-    }
+    this.syncMouseButtons(event.type === "pointercancel" ? 0 : event.buttons, false);
   };
+
+  private syncMouseButtons(buttons: number, trigger: boolean): void {
+    const primary = this.active && (buttons & 1) !== 0;
+    const secondary = this.active && (buttons & 2) !== 0;
+    const newPrimary = primary && !this.mousePrimary;
+    const newSecondary = secondary && !this.mouseSecondary;
+    this.mousePrimary = primary;
+    this.mouseSecondary = secondary;
+    if (trigger && newPrimary) this.onPrimaryAction?.();
+    if (trigger && newSecondary && this.active) this.onSecondaryAction?.();
+  }
 
   private readonly handleContextMenu = (event: MouseEvent): void => {
     event.preventDefault();

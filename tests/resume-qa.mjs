@@ -12,6 +12,7 @@ const result=await page.evaluate(async()=>{
   const host=document.createElement('div');host.style.cssText='position:fixed;width:640px;height:400px;top:0;left:0';document.body.append(host);
   const game=new Game(host);await game.init();await game.start();await game.advanceChapter(4);
   for(const ally of game.chapter.allies) game.chapter.rescueAlly(ally);
+  game.chapter.breakShield();
   game.chapter.poisonBoss();
   const hpBefore=host.querySelector('[data-boss-hud]').dataset.bossHp;
   const before=!host.querySelector('[data-boss-hud]').classList.contains('is-hidden');
