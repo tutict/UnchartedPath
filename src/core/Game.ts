@@ -44,6 +44,7 @@ export class Game {
   private initialized = false;
   private disposed = false;
   private interludeActive = false;
+  private graphicsLost = false;
   private elapsedTime = 0;
   private hitStopRemaining = 0;
   private transitionToken = 0;
@@ -70,6 +71,8 @@ export class Game {
 
     const scene = new GameScene(ui.sceneHost);
     this.scene = scene;
+    scene.canvas.addEventListener("webglcontextlost", this.handleGraphicsLost);
+    scene.canvas.addEventListener("webglcontextrestored", this.handleGraphicsRestored);
 
     const input = new InputManager(scene.canvas, scene.camera, () => scene.getPlayerPosition());
     input.onEscape = () => this.togglePause();
@@ -127,9 +130,7 @@ export class Game {
     );
     if (this.disposed || !this.isPlaying()) return;
     this.interludeActive = false;
-    this.input?.setActive(true);
-    this.gamepad?.setActive(true);
-    this.loop?.setLogicPaused(false);
+    this.syncGameplayActivity();
     this.ui?.showSubtitle("提灯照亮的地方，才是你真正拥有的视野。", 4600);
   }
 
@@ -141,7 +142,7 @@ export class Game {
   }
 
   resume(): void {
-    if (this.state.value === GamePhase.PAUSED) this.state.set(GamePhase.PLAYING);
+    if (!this.graphicsLost && this.state.value === GamePhase.PAUSED) this.state.set(GamePhase.PLAYING);
   }
 
   togglePause(): void {
@@ -204,6 +205,8 @@ export class Game {
     this.equipment?.dispose();
     this.recovery?.dispose();
     this.sound?.dispose();
+    this.scene?.canvas.removeEventListener("webglcontextlost", this.handleGraphicsLost);
+    this.scene?.canvas.removeEventListener("webglcontextrestored", this.handleGraphicsRestored);
     this.scene?.dispose();
     this.ui?.dispose();
     this.loop = null;
@@ -360,9 +363,7 @@ export class Game {
     }
     this.createChapter(chapterNumber);
     this.interludeActive = false;
-    this.input?.setActive(true);
-    this.gamepad?.setActive(true);
-    this.loop?.setLogicPaused(false);
+    this.syncGameplayActivity();
     this.ui?.showSubtitle(chapter.hint, 6200);
   }
 
@@ -399,7 +400,7 @@ export class Game {
     scene.player.stop();
     this.hitStopRemaining = 0.15;
     ui.setHitStop(0.15);
-    this.loop?.setLogicPaused(false);
+    this.syncGameplayActivity();
   }
 
   private triggerPrimaryAction(): void {
@@ -463,10 +464,7 @@ export class Game {
       this.pausedAt = 0;
     }
     const playing = next === GamePhase.PLAYING;
-    const logicActive = playing && !this.interludeActive;
-    this.input?.setActive(logicActive);
-    this.gamepad?.setActive(logicActive);
-    this.loop?.setLogicPaused(!logicActive);
+    this.syncGameplayActivity();
     this.ui?.showState(next);
     if (playing && this.chapter instanceof Chapter4System) this.ui?.showBossHud();
   }
@@ -474,6 +472,25 @@ export class Game {
   private isPlaying(): boolean {
     return this.state.value === GamePhase.PLAYING;
   }
+
+  private syncGameplayActivity(): void {
+    const logicActive = this.isPlaying() && !this.interludeActive && !this.graphicsLost;
+    const inputActive = logicActive && !(this.chapter instanceof FinaleSystem);
+    this.input?.setActive(inputActive);
+    this.gamepad?.setActive(inputActive);
+    this.loop?.setLogicPaused(!logicActive);
+  }
+
+  private readonly handleGraphicsLost = (): void => {
+    this.graphicsLost = true;
+    this.pause();
+    this.syncGameplayActivity();
+  };
+
+  private readonly handleGraphicsRestored = (): void => {
+    this.graphicsLost = false;
+    this.syncGameplayActivity();
+  };
 
   private updateActionLabels(chapter: 1 | 2 | 3 | 4): void {
     const [primary, secondary] = CHAPTER_ACTION_LABELS[chapter - 1]!;

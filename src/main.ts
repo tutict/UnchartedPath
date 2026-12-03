@@ -12,7 +12,13 @@ const game = new Game(container);
 async function bootstrap(): Promise<void> {
   try {
     await game.init();
-    window.addEventListener("pagehide", () => game.dispose(), { once: true });
+    window.addEventListener("pagehide", (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        game.pause();
+      } else {
+        game.dispose();
+      }
+    });
   } catch (error: unknown) {
     game.dispose();
     const message = error instanceof Error ? error.message : "Unknown initialization error.";

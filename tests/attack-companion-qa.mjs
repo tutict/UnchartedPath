@@ -1,18 +1,21 @@
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { openBrowser } from './browser-driver.mjs';
 
-const require = createRequire('C:/Program Files/WindowsApps/OpenAI.CodexPrimaryRuntime.v26-1201-1055-0_26.1201.1055.0_x64__3k8sg7r9htsxt/dependencies/node/node_modules/playwright/package.json');
-const { chromium } = require('playwright');
-const out = 'output/playwright/attacks-companions';
+const browserName = process.env.PLAYTEST_BROWSER || 'chrome';
+const out = `output/playwright/attacks-companions/${browserName}`;
 await mkdir(out, { recursive: true });
-const browser = await chromium.launch({ headless: true });
+const browser = await openBrowser(browserName);
 try {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const { page } = browser;
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  page.on('console', message => { if (message.type() === 'error') errors.push(`${message.text()} @ ${message.location?.().url ?? 'unknown'}`); });
+  page.on('response', response => { if (response.status() >= 400) errors.push(`${response.status()} ${response.url()}`); });
   await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle' });
+  await page.getByRole('button', { name: '开始旅程' }).click();
+  await page.locator('[data-interlude-overlay]').waitFor({ state: 'visible' });
+  await page.locator('[data-interlude-overlay]').waitFor({ state: 'hidden' });
   // Controlled chapter fixtures exercise the real keyboard/renderer. They do not count as a timed playthrough.
   await page.evaluate(async () => {
     const { Game } = await import('/src/core/Game.ts');
@@ -197,7 +200,9 @@ try {
     game.scene.player.move({ x: 0, y: -1 }, 0);
   });
   await page.keyboard.press('KeyJ');
-  assert.ok(await page.evaluate(() => window.combatQa.game.chapter.allies.every(ally => ally.ai.state === 'CELEBRATE')));
+  assert.equal(await page.evaluate(() => window.combatQa.game.scene.player.isAttacking), true);
+  await tick(0.45); // The 0.1s impact stop precedes the 0.25s injection animation.
+  assert.ok(await page.evaluate(() => window.combatQa.game.chapter.teammates.every(ally => ally.ai.state === 'CELEBRATE')));
   await tick(4.3);
   const finale = await page.evaluate(() => {
     const chapter = window.combatQa.game.chapter;

@@ -67,6 +67,7 @@ export class GameScene {
   private zoomMultiplier = 1;
   private theme: EnvironmentTheme = "ruins";
   private renderRequested = true;
+  private contextLost = false;
   private effectsQuality: EffectsQuality = "high";
 
   constructor(private readonly container: HTMLElement) {
@@ -102,7 +103,7 @@ export class GameScene {
     this.contextError = document.createElement("div");
     this.contextError.className = "context-error is-hidden";
     this.contextError.setAttribute("role", "alert");
-    this.contextError.textContent = "图形上下文已丢失。请刷新页面重新进入迷雾。";
+    this.contextError.textContent = "画面暂时中断，旅程已暂停。图形恢复后点击继续；若未恢复，请刷新页面。";
     this.container.appendChild(this.contextError);
 
     this.canvas.addEventListener("webglcontextlost", this.handleContextLost);
@@ -260,6 +261,7 @@ export class GameScene {
   }
 
   render(paused = false): void {
+    if (this.contextLost) return;
     if (paused && !this.renderRequested) return;
     this.renderer.render(this.scene, this.camera);
     this.renderRequested = false;
@@ -317,10 +319,12 @@ export class GameScene {
 
   private readonly handleContextLost = (event: Event): void => {
     event.preventDefault();
+    this.contextLost = true;
     this.contextError.classList.remove("is-hidden");
   };
 
   private readonly handleContextRestored = (): void => {
+    this.contextLost = false;
     this.contextError.classList.add("is-hidden");
     this.renderRequested = true;
   };
