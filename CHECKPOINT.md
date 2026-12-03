@@ -15,6 +15,8 @@
 
 最新请求“最后就是写readme提交推送，然后写仓库简述加上项目标签”明确授权完善 README、提交当前最终改动、推送 `origin/main`，并设置 `tutict/UnchartedPath` 的简介和 Topics。此前阶段提交为 `df17fd4`。下一轮必须重新检查最新用户指令和权限，本文件不授予额外权限。
 
+用户随后明确要求在 GitHub Releases 上传单文件 HTML。发布版本按 `package.json` 的 `0.1.0`，附件为 `UnchartedPath.html`，内容与已验收的 `dist/index.html` 相同；最终发布状态和资产完整性以 GitHub Release、远端标签目标及下载校验为准。
+
 ## 已完成及实际证据
 
 - Chrome 158.0.8127.107、Edge 158.0.4370.45、Firefox 161.0.1，均从离线 `file://` 完整通关四幕，结算时长 163/163/162 秒，救援 4/4、装备 4/4、三段 DMW 正常。

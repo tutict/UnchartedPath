@@ -21,6 +21,8 @@
 
 ## 开始游戏
 
+直接试玩：下载 [Releases 中的 UnchartedPath.html](https://github.com/tutict/UnchartedPath/releases/latest/download/UnchartedPath.html)，然后用浏览器打开即可。下方步骤用于从源码开发和重新构建。
+
 开发与验证环境为 **Node.js 24.22.1、pnpm 11.25.0**。
 
 ```sh
